@@ -19,12 +19,19 @@ const { RealityBridge } = require('./scripts/reality-bridge');
 
 const app = express();
 app.disable('x-powered-by');
+app.disable('etag');
 app.set('trust proxy', true);
 
 // These settings reduce information exposed in ordinary HTTP responses and
 // operational logs. They cannot conceal the process or network flows from the
 // host. Detailed health stays public by default for existing monitoring.
-const PUBLIC_HEALTH_MINIMAL = process.env.PUBLIC_HEALTH_MINIMAL === '1';
+// Production containers (NODE_ENV=production, as set by both Dockerfiles) get
+// the minimal anonymous health surface unless explicitly disabled. Local dev
+// and the test harness keep the detailed response. PUBLIC_HEALTH_MINIMAL=1/0
+// always wins when set.
+const PRODUCTION_RUNTIME = process.env.NODE_ENV === 'production';
+const PUBLIC_HEALTH_MINIMAL = process.env.PUBLIC_HEALTH_MINIMAL === '1' ||
+  (process.env.PUBLIC_HEALTH_MINIMAL !== '0' && PRODUCTION_RUNTIME);
 const LOG_SENSITIVE_DETAILS = process.env.LOG_SENSITIVE_DETAILS === '1';
 
 // A bounded rolling event-loop histogram helps distinguish an overloaded Node
@@ -56,9 +63,23 @@ function resolvePort() {
   return 3000;
 }
 const PORT = resolvePort();
-const BUILD_ID = 'optional-reality-r1';
-const WS_PATH = '/ws';
-const XHTTP_PATH = '/xhttp';
+const BUILD_ID = String(process.env.BUILD_ID || 'optional-reality-r1');
+// Branding shown on the user-facing subscription page. Neutral by default;
+// operators can set their own label with PANEL_BRAND.
+const PAGE_BRAND = String(process.env.PANEL_BRAND || 'Subscription').slice(0, 64).replace(/[<>"'&]/g, '');
+
+// Transport paths are deployment configuration, not protocol constants. Any
+// non-empty path made of ordinary URL characters is accepted; the defaults
+// (/ws and /xhttp) keep every existing client and subscription link working.
+function envPath(name, fallback) {
+  const raw = String(process.env[name] || '').trim();
+  if (!raw || raw.length > 64) return fallback;
+  const normalized = raw.startsWith('/') ? raw : `/${raw}`;
+  if (!/^\/[A-Za-z0-9._~\/-]+$/.test(normalized)) return fallback;
+  return normalized.replace(/\/+$/, '') || fallback;
+}
+const WS_PATH = envPath('WS_PATH', '/ws');
+const XHTTP_PATH = envPath('XHTTP_PATH', '/xhttp');
 
 function envNumber(name, fallback, min, max) {
   const raw = process.env[name];
@@ -221,12 +242,18 @@ const MAX_XHTTP_QUEUED_BYTES = envNumber('MAX_XHTTP_QUEUED_BYTES', LOW_MEMORY_MO
 // as well as the per-session count, with one reserved expected packet below.
 const MAX_XHTTP_QUEUED_PACKETS = envNumber('MAX_XHTTP_QUEUED_PACKETS', LOW_MEMORY_MODE ? 256 : 4096, 32, 65536);
 const XHTTP_SESSION_TIMEOUT_MS = 300000;
+// A universal Access-Control-Allow-Origin: * on every transport response is an
+// application-level fingerprint (and unnecessary for native clients). It stays
+// available behind XHTTP_CORS=1 for browser-based clients that need it.
+const XHTTP_CORS = process.env.XHTTP_CORS === '1';
 const XHTTP_RESPONSE_HEADERS = {
   'content-type': 'application/octet-stream',
   'cache-control': 'no-store',
   'x-accel-buffering': 'no',
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, OPTIONS'
+  ...(XHTTP_CORS ? {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, OPTIONS'
+  } : {})
 };
 const DB_SAVE_DEBOUNCE_MS = 5000;
 const LOGIN_MAX_ATTEMPTS = 5;
@@ -403,7 +430,9 @@ const KEEPALIVE_AUTO_DETECT = process.env.KEEPALIVE_AUTO_DETECT !== '0';
 // NaN or a value above Node's timer limit becomes a 1ms timer. Validate both
 // ends so a malformed setting cannot accidentally flood the host with pings.
 const KEEPALIVE_INTERVAL_MS = envNumber('KEEPALIVE_INTERVAL_MS', 4 * 60 * 1000, 60000, 2147483647);
-const DEFAULT_KEEPALIVE_USER_AGENT = 'Mahan-Panel-Keepalive/2.0';
+// A generic health-probe agent by default; the old vendor string was a
+// self-identifying fingerprint in every self-ping request.
+const DEFAULT_KEEPALIVE_USER_AGENT = 'health-check/1.0';
 const configuredKeepaliveAgent = String(process.env.KEEPALIVE_USER_AGENT || '').trim();
 const KEEPALIVE_USER_AGENT = configuredKeepaliveAgent && configuredKeepaliveAgent.length <= 128 && /^[\x20-\x7e]+$/.test(configuredKeepaliveAgent)
   ? configuredKeepaliveAgent : DEFAULT_KEEPALIVE_USER_AGENT;
@@ -454,7 +483,13 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
+// The dashboard shell must only be reachable through the authenticated /panel
+// route; express.static would otherwise serve /dashboard.html anonymously.
+app.use((req, res, next) => {
+  if (/^\/(?:public\/)?dashboard\.html$/i.test(req.path)) return res.status(404).type('text/plain').send('Not Found');
+  next();
+});
+app.use(express.static(path.join(__dirname, 'public'), { index: false, etag: false, lastModified: false }));
 
 function log(message, extra = '') {
   const suffix = extra ? ` ${extra}` : '';
@@ -1571,9 +1606,14 @@ function uuidToBytes(uuid) {
   return Buffer.from(hex, 'hex');
 }
 
+// Close frames are visible on the wire and the internal reason strings
+// ("bad vless request", "client limit exceeded", ...) identify the software.
+// Only the close code is sent unless WS_CLOSE_REASON_DETAIL=1 is set.
+const WS_CLOSE_REASON_DETAIL = process.env.WS_CLOSE_REASON_DETAIL === '1' ||
+  (process.env.WS_CLOSE_REASON_DETAIL !== '0' && !PRODUCTION_RUNTIME && process.env.NODE_ENV !== 'test');
 function safeCloseWebSocket(ws, code = 1000, reason = '') {
   if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) {
-    try { ws.close(code, reason); } catch (_) {}
+    try { ws.close(code, WS_CLOSE_REASON_DETAIL ? reason : ''); } catch (_) {}
   }
 }
 
@@ -2238,8 +2278,8 @@ function getPublicEndpoint(req) {
 
 function buildWsVlessLink(req, user) {
   const { host, port, security, isTls } = getPublicEndpoint(req);
-  const tag = encodeURIComponent((user.remark || 'Mahan') + '-WS');
-  let link = `vless://${user.uuid}@${host}:${port}?encryption=none&security=${security}&type=ws&host=${encodeURIComponent(host)}&path=%2Fws`;
+  const tag = encodeURIComponent((user.remark || 'user') + '-WS');
+  let link = `vless://${user.uuid}@${host}:${port}?encryption=none&security=${security}&type=ws&host=${encodeURIComponent(host)}&path=${encodeURIComponent(WS_PATH)}`;
   if (isTls) link += `&sni=${encodeURIComponent(host)}`;
   link += `#${tag}`;
   return link;
@@ -2247,13 +2287,13 @@ function buildWsVlessLink(req, user) {
 
 function buildXhttpVlessLink(req, user, deviceToken = '') {
   const { host, port, security, isTls } = getPublicEndpoint(req);
-  const tag = encodeURIComponent((user.remark || 'Mahan') + '-XHTTP');
+  const tag = encodeURIComponent((user.remark || 'user') + '-XHTTP');
   // Match Xray's normal HTTP/2 idle PING interval. A two-second interval can
   // trigger proxy ping-rate enforcement, and HTTP/2 PINGs terminate at the edge
   // anyway: they do not update dashboard activity or keep an HTTP response alive.
   // Keep this nonzero so other XMUX limits retain the existing configuration.
   const xhttpExtra = encodeURIComponent(JSON.stringify({ xmux: { hKeepAlivePeriod: 45 } }));
-  const xhttpPath = deviceToken ? `/xhttp/t/${encodeURIComponent(deviceToken)}` : '/xhttp';
+  const xhttpPath = deviceToken ? `${XHTTP_PATH}/t/${encodeURIComponent(deviceToken)}` : XHTTP_PATH;
   let link = `vless://${user.uuid}@${host}:${port}?encryption=none&security=${security}&type=xhttp&host=${encodeURIComponent(host)}&path=${encodeURIComponent(xhttpPath)}&mode=packet-up&extra=${xhttpExtra}`;
   if (isTls) link += `&sni=${encodeURIComponent(host)}&alpn=h2%2Chttp%2F1.1&fp=chrome`;
   link += `#${tag}`;
@@ -3553,6 +3593,8 @@ function buildStatsSnapshot() {
     online_users: activeClientCount,
     ws_connections: Array.from(activeConnections.values()).reduce((sum, map) => sum + map.size, 0),
     xhttp_sessions: xhttpSessions.size,
+    ws_path: WS_PATH,
+    xhttp_path: XHTTP_PATH,
     traffic_chart: getTrafficChart()
   };
 }
@@ -4259,7 +4301,7 @@ app.get('/sub/:sub_id/events', (req, res) => {
 
 app.get('/sub/:sub_id', (req, res) => {
   const user = DB.users.find((u) => u.sub_id === req.params.sub_id);
-  if (!user) return res.status(404).send('Subscription Not Found');
+  if (!user) return res.status(404).type('text/plain').send('Not Found');
 
   const subscriptionLinks = buildSubscriptionLinks(req, user);
   const wsLink = subscriptionLinks[0];
@@ -4326,7 +4368,6 @@ app.get('/sub/:sub_id', (req, res) => {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${remarkSafe} - Subscription</title>
-  <!-- BUILD_MARKER: ${BUILD_ID} -->
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
     :root { --gold:#d4af37; --gold2:#f3e5ab; --bg:#07070a; --line:rgba(255,255,255,.085); --muted:#8a8a94; --success:#22c55e; --danger:#ef4444; }
@@ -4398,7 +4439,7 @@ app.get('/sub/:sub_id', (req, res) => {
     <section class="card">
       <div class="hero">
         <div>
-          <div class="brand-title">MAHAN PANEL</div>
+          <div class="brand-title">${PAGE_BRAND}</div>
           <h1>${remarkSafe}</h1>
           <div class="chips"><span class="chip gold">XHTTP</span><span class="chip gold">WebSocket</span>${realityLink ? '<span class="chip gold">REALITY</span>' : ''}<span class="chip">UDP</span><span class="chip">MUX</span></div>
         </div>
@@ -4418,26 +4459,50 @@ app.get('/sub/:sub_id', (req, res) => {
         </section>
         <section class="panel">
           <div class="qr-tabs"><button class="qr-tab active" id="tab-xhttp" onclick="setQrTab('xhttp')">XHTTP</button><button class="qr-tab" id="tab-ws" onclick="setQrTab('ws')">WebSocket</button>${realityLink ? `<button class="qr-tab" id="tab-reality" onclick="setQrTab('reality')">REALITY</button>` : ''}<button class="qr-tab" id="tab-sub" onclick="setQrTab('sub')">Subscription</button></div>
-          <div class="qr-stage"><div class="transport-info" id="transportInfo">Transport: XHTTP · Path: /xhttp · UDP/MUX supported</div><button class="btn primary" id="copyActiveBtn" onclick="copyActiveConfig()">Copy XHTTP Config</button><button class="btn dark" id="showQrBtn" onclick="showFullQr(ACTIVE_QR)">Show QR</button></div>
+          <div class="qr-stage"><div class="transport-info" id="transportInfo">Transport: XHTTP · Path: ${XHTTP_PATH} · UDP/MUX supported</div><button class="btn primary" id="copyActiveBtn" onclick="copyActiveConfig()">Copy XHTTP Config</button><button class="btn dark" id="showQrBtn" onclick="showFullQr(ACTIVE_QR)">Show QR</button></div>
           <button class="btn primary" onclick="copyAll()">Copy All Configs</button>
           <p class="guide">VPN clients receive the available configs automatically. Browser users see this page.</p>
         </section>
       </div>
     </section>
   </main><div class="qr-full" id="qrFull" onclick="hideFullQr(event)"><div class="qr-full-card"><h2 id="qrFullTitle" style="margin-bottom:16px;color:#d4af37">QR Code</h2><div class="qr"><img id="qrFullImg" alt="Full QR"></div><button class="btn primary" onclick="downloadQr()">Download QR</button><button class="btn dark" onclick="document.getElementById('qrFull').style.display='none'">Close</button></div></div>
-  <script>var WS_LINK=${wsLinkJSON};var XHTTP_LINK=${xhttpLinkJSON};var REALITY_LINK=${realityLinkJSON};var ALL_LINKS=${allLinksJSON};var SUB_URL=${subUrlJSON};var QR_BASE='${qrBase}';var ACTIVE_QR='xhttp';function copyText(t){navigator.clipboard.writeText(t).then(function(){showToast('Copied')}).catch(function(){prompt('Copy:',t)})}function showToast(t){var e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(function(){e.remove()},2200)}function activePayload(){return ACTIVE_QR==='xhttp'?XHTTP_LINK:(ACTIVE_QR==='ws'?WS_LINK:(ACTIVE_QR==='reality'?REALITY_LINK:SUB_URL))}function copyActiveConfig(){copyText(activePayload())}function copyAll(){copyText(ALL_LINKS)}function setQrTab(t){ACTIVE_QR=t;['xhttp','ws','sub'].concat(REALITY_LINK?['reality']:[]).forEach(function(x){document.getElementById('tab-'+x).classList.toggle('active',x===t)});var label=t==='xhttp'?'XHTTP Config':(t==='ws'?'WebSocket Config':(t==='reality'?'REALITY Config':'Subscription URL'));document.getElementById('copyActiveBtn').textContent='Copy '+label;document.getElementById('transportInfo').textContent=t==='xhttp'?'Transport: XHTTP · Path: /xhttp · UDP/MUX supported':(t==='ws'?'Transport: WebSocket · Path: /ws · UDP/MUX supported':(t==='reality'?'Transport: raw TCP + REALITY · no Vision':'Smart subscription URL · Includes available transports'))}function showFullQr(t){setQrTab(t);document.getElementById('qrFullTitle').textContent=(t==='xhttp'?'XHTTP':(t==='ws'?'WebSocket':(t==='reality'?'REALITY':'Subscription'))) + ' QR';document.getElementById('qrFullImg').src=QR_BASE+'/'+t+'?ts='+Date.now();document.getElementById('qrFull').style.display='flex'}function hideFullQr(e){if(e.target.id==='qrFull')e.currentTarget.style.display='none'}function downloadQr(){var src=(document.getElementById('qrFull').style.display==='flex'?document.getElementById('qrFullImg').src:(QR_BASE+'/'+ACTIVE_QR));var c=document.createElement('canvas');c.width=900;c.height=900;var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);var i=new Image();i.onload=function(){x.drawImage(i,40,40,820,820);var a=document.createElement('a');a.href=c.toDataURL('image/jpeg',0.92);a.download='qr-'+ACTIVE_QR+'.jpg';a.click()};i.src=src}function applySubSnapshot(d){if(!d)return;document.getElementById('usedValue').textContent=d.used_formatted;document.getElementById('remainingValue').textContent=d.remaining_formatted;document.getElementById('uploadValue').textContent=d.uplink_formatted;document.getElementById('downloadValue').textContent=d.downlink_formatted;document.getElementById('ringValue').textContent=d.percent_label||((d.percent||0)+'%');var deg=d.unlimited&&!d.is_danger?360:(Number(d.percent)||0)*3.6;if(d.is_danger)deg=360;var color=d.is_danger?'#ef4444':(d.unlimited?'#22c55e':'var(--gold)');document.getElementById('usageRing').style.background='conic-gradient('+color+' 0 '+deg+'deg, rgba(255,255,255,.09) '+deg+'deg 360deg)';var f=document.getElementById('trafficFill');f.style.width=d.progress_width+'%';f.className='fill '+(d.is_danger?'danger':(d.unlimited?'greenfill':''));var b=document.getElementById('statusBadge');b.textContent=d.status;b.className='badge '+d.status_class;var p=document.getElementById('statusPill');p.textContent=d.status;p.className='status-pill '+(d.status==='ACTIVE'?'':'expired');document.getElementById('expiryValue').textContent=d.expiry;document.getElementById('lastSeenValue').textContent=d.last_seen}try{var es=new EventSource(location.pathname.replace(/\\/$/,'')+'/events');es.addEventListener('snapshot',function(e){applySubSnapshot(JSON.parse(e.data))});es.addEventListener('deleted',function(){document.body.innerHTML='<div style="color:white;text-align:center;padding:40px">Subscription deleted</div>'})}catch(e){}</script></body></html>`);
+  <script>var WS_PATH=${JSON.stringify(WS_PATH)};var XHTTP_PATH=${JSON.stringify(XHTTP_PATH)};var WS_LINK=${wsLinkJSON};var XHTTP_LINK=${xhttpLinkJSON};var REALITY_LINK=${realityLinkJSON};var ALL_LINKS=${allLinksJSON};var SUB_URL=${subUrlJSON};var QR_BASE='${qrBase}';var ACTIVE_QR='xhttp';function copyText(t){navigator.clipboard.writeText(t).then(function(){showToast('Copied')}).catch(function(){prompt('Copy:',t)})}function showToast(t){var e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(function(){e.remove()},2200)}function activePayload(){return ACTIVE_QR==='xhttp'?XHTTP_LINK:(ACTIVE_QR==='ws'?WS_LINK:(ACTIVE_QR==='reality'?REALITY_LINK:SUB_URL))}function copyActiveConfig(){copyText(activePayload())}function copyAll(){copyText(ALL_LINKS)}function setQrTab(t){ACTIVE_QR=t;['xhttp','ws','sub'].concat(REALITY_LINK?['reality']:[]).forEach(function(x){document.getElementById('tab-'+x).classList.toggle('active',x===t)});var label=t==='xhttp'?'XHTTP Config':(t==='ws'?'WebSocket Config':(t==='reality'?'REALITY Config':'Subscription URL'));document.getElementById('copyActiveBtn').textContent='Copy '+label;document.getElementById('transportInfo').textContent=t==='xhttp'?'Transport: XHTTP · Path: ${XHTTP_PATH} · UDP/MUX supported':(t==='ws'?'Transport: WebSocket · Path: ${WS_PATH} · UDP/MUX supported':(t==='reality'?'Transport: raw TCP + REALITY · no Vision':'Smart subscription URL · Includes available transports'))}function showFullQr(t){setQrTab(t);document.getElementById('qrFullTitle').textContent=(t==='xhttp'?'XHTTP':(t==='ws'?'WebSocket':(t==='reality'?'REALITY':'Subscription'))) + ' QR';document.getElementById('qrFullImg').src=QR_BASE+'/'+t+'?ts='+Date.now();document.getElementById('qrFull').style.display='flex'}function hideFullQr(e){if(e.target.id==='qrFull')e.currentTarget.style.display='none'}function downloadQr(){var src=(document.getElementById('qrFull').style.display==='flex'?document.getElementById('qrFullImg').src:(QR_BASE+'/'+ACTIVE_QR));var c=document.createElement('canvas');c.width=900;c.height=900;var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);var i=new Image();i.onload=function(){x.drawImage(i,40,40,820,820);var a=document.createElement('a');a.href=c.toDataURL('image/jpeg',0.92);a.download='qr-'+ACTIVE_QR+'.jpg';a.click()};i.src=src}function applySubSnapshot(d){if(!d)return;document.getElementById('usedValue').textContent=d.used_formatted;document.getElementById('remainingValue').textContent=d.remaining_formatted;document.getElementById('uploadValue').textContent=d.uplink_formatted;document.getElementById('downloadValue').textContent=d.downlink_formatted;document.getElementById('ringValue').textContent=d.percent_label||((d.percent||0)+'%');var deg=d.unlimited&&!d.is_danger?360:(Number(d.percent)||0)*3.6;if(d.is_danger)deg=360;var color=d.is_danger?'#ef4444':(d.unlimited?'#22c55e':'var(--gold)');document.getElementById('usageRing').style.background='conic-gradient('+color+' 0 '+deg+'deg, rgba(255,255,255,.09) '+deg+'deg 360deg)';var f=document.getElementById('trafficFill');f.style.width=d.progress_width+'%';f.className='fill '+(d.is_danger?'danger':(d.unlimited?'greenfill':''));var b=document.getElementById('statusBadge');b.textContent=d.status;b.className='badge '+d.status_class;var p=document.getElementById('statusPill');p.textContent=d.status;p.className='status-pill '+(d.status==='ACTIVE'?'':'expired');document.getElementById('expiryValue').textContent=d.expiry;document.getElementById('lastSeenValue').textContent=d.last_seen}try{var es=new EventSource(location.pathname.replace(/\\/$/,'')+'/events');es.addEventListener('snapshot',function(e){applySubSnapshot(JSON.parse(e.data))});es.addEventListener('deleted',function(){document.body.innerHTML='<div style="color:white;text-align:center;padding:40px">Subscription deleted</div>'})}catch(e){}</script></body></html>`);
 });
 
-app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
+const STATIC_HTML_OPTIONS = { etag: false, lastModified: false };
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html'), STATIC_HTML_OPTIONS));
 app.get('/panel', (req, res) => {
   if (!activeSessions.has(req.cookies.admin_session)) return res.redirect('/login');
-  res.sendFile(path.join(__dirname, 'public', 'dashboard.html'));
+  res.sendFile(path.join(__dirname, 'public', 'dashboard.html'), STATIC_HTML_OPTIONS);
 });
 // Deplexo's startup probe requests `/`. Serve the login page with HTTP 200
 // instead of a redirect so any health-check implementation accepts it.
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html'), STATIC_HTML_OPTIONS));
+
+// Minimal, non-identifying 404s instead of Express' default HTML error page.
+app.use((req, res) => {
+  res.status(404).type('text/plain').send('Not Found');
+});
+
+// Errors (bad JSON, oversized bodies, unexpected failures) must not leak a
+// framework HTML error page or stack trace to remote scanners.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err && (err.status || err.statusCode)) || 500;
+  const code = status >= 400 && status <= 599 ? status : 500;
+  if (code >= 500) logTransportError('[HTTP] Request failed:', err);
+  res.status(code).set('cache-control', 'no-store').json({ error: code === 413 ? 'Payload too large' : (code < 500 ? 'Bad request' : 'Internal error') });
+});
 
 const server = http.createServer(app);
+// Keep-alive and header timeouts were left at Node's short defaults, which is a
+// server fingerprint and can drop tunnels behind slow links. Align them with
+// common reverse-proxy defaults while staying configurable.
+const HTTP_KEEPALIVE_TIMEOUT_MS = envNumber('HTTP_KEEPALIVE_TIMEOUT_MS', 65000, 1000, 600000);
+const HTTP_HEADERS_TIMEOUT_MS = envNumber('HTTP_HEADERS_TIMEOUT_MS', 66000, 1000, 600000);
+server.keepAliveTimeout = HTTP_KEEPALIVE_TIMEOUT_MS;
+server.headersTimeout = Math.max(HTTP_HEADERS_TIMEOUT_MS, HTTP_KEEPALIVE_TIMEOUT_MS + 1000);
+server.requestTimeout = 0;
 
 // Fail loudly and immediately if the port cannot be opened. Without this
 // handler the global uncaughtException listener only logs the error, the
@@ -5158,9 +5223,10 @@ server.listen(PORT, '0.0.0.0', () => {
   log('[INFO] Boot: node ' + process.version +
       ' | PORT env = ' + (process.env.PORT || '(unset)') +
       ' | resolved = ' + String(PORT) + ' | host = 0.0.0.0');
-  log('[INFO] Mahan Panel VLESS-WS/XHTTP active on 0.0.0.0:' + String(PORT));
-  log('[INFO] WS path:', WS_PATH);
-  log('[INFO] XHTTP path:', XHTTP_PATH);
+  log('[INFO] Service listening on 0.0.0.0:' + String(PORT));
+  if (LOG_SENSITIVE_DETAILS) {
+    log('[INFO] Transport paths:', WS_PATH, XHTTP_PATH);
+  }
   if (realityBridge.requested) void realityBridge.start();
   log('[INFO] Storage:', storageMode(DB_PATH), '-', DB_PATH);
   if (EFFECTIVE_MEMORY_LIMIT_MB) log('[INFO] Effective memory limit (MB):', String(EFFECTIVE_MEMORY_LIMIT_MB));

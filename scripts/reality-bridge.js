@@ -102,7 +102,7 @@ function makeLink(config, user) {
     encryption: 'none', security: 'reality', type: 'tcp', sni: config.serverName,
     fp: 'chrome', pbk: config.publicKey, sid: config.shortId, spx: '/'
   });
-  return `vless://${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'Mahan') + '-REALITY')}`;
+  return `vless://${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'user') + '-REALITY')}`;
 }
 
 async function verifyBinary(binary) {
