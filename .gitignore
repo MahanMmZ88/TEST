@@ -1,9 +1,0 @@
-node_modules/
-db.json
-*.tmp
-*.log
-.env
-.env.local
-.DS_Store
-release-output/
-.release-secrets/
