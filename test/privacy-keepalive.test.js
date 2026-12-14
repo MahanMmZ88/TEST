@@ -253,6 +253,18 @@ test('public health remains detailed by default for existing monitoring', async 
   assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /optional-reality-r1/);
 });
 
+test('production defaults to minimal anonymous health unless explicitly disabled', async (t) => {
+  const panel = await launchPanel(t, { NODE_ENV: 'production', PUBLIC_HEALTH_MINIMAL: '' });
+  assert.equal((await request(panel.port, 'GET', '/health')).body.toString(), 'ok\n');
+  assert.deepEqual(JSON.parse((await request(panel.port, 'GET', '/api/health')).body), { ok: true });
+  const cookie = await login(panel.port);
+  const health = JSON.parse((await request(panel.port, 'GET', '/api/health', { headers: { cookie } })).body);
+  assert.equal(health.build, 'optional-reality-r1');
+  assert.ok(health.transports && health.memory_guard);
+  const forced = await launchPanel(t, { NODE_ENV: 'production', PUBLIC_HEALTH_MINIMAL: '0' });
+  assert.equal((await request(forced.port, 'GET', '/health')).body.toString(), 'ok - optional-reality-r1\n');
+});
+
 test('self-ping pause is authenticated, aborts pending pings, and leaves active WS/XHTTP usable', async (t) => {
   const sink = await pingSink(t, { hang: true });
   const panel = await launchPanel(t, {
@@ -328,7 +340,7 @@ test('invalid user agents fall back to the legacy header and HTTP errors are not
     KEEPALIVE_USER_AGENT: 'bad\nheader' });
   const cookie = await login(panel.port);
   await eventually(() => sink.hits.length >= 1, 'self-ping with invalid agent');
-  assert.equal(sink.hits[0].userAgent, 'Mahan-Panel-Keepalive/2.0');
+  assert.equal(sink.hits[0].userAgent, 'health-check/1.0');
   const state = await eventually(async () => {
     const value = await snapshot(panel.port, cookie);
     return value.last_error === 'HTTP 503' ? value : false;
