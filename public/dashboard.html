@@ -368,11 +368,11 @@
             <div>
                 <div class="hero-kicker">Realtime Gateway</div>
                 <div class="hero-title">Control Center</div>
-                <p class="hero-desc">VLESS dashboard with realtime traffic, client limits, QR subscriptions, WebSocket, XHTTP, UDP and MUX management.</p>
+                <p class="hero-desc">Realtime dashboard with traffic, client limits, QR sharing, WebSocket, HTTP, UDP and MUX management.</p>
                 <div class="hero-chips">
                     <span class="chip ok">● Online</span>
                     <span class="chip gold">WS</span>
-                    <span class="chip gold">XHTTP</span>
+                    <span class="chip gold">HTTP</span>
                     <span class="chip">UDP</span>
                     <span class="chip">MUX</span>
                     
@@ -408,7 +408,7 @@
         </div>
         <div class="stat-card status-card">
             <div class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></div>
-            <div class="stat-label">VLESS WS/XHTTP</div>
+            <div class="stat-label">WS/HTTP</div>
             <div class="stat-value" style="color: #2ecc71; font-size: 22px;">ONLINE</div>
         </div>
     </div>
@@ -519,8 +519,8 @@
             </div>
         </div>
         <div class="settings-pane" id="settingsPaneSystem">
-            <div class="detail-grid"><div class="detail-card"><div class="k">Panel</div><div class="v">Panel v2</div></div><div class="detail-card"><div class="k">Transports</div><div class="v">WS · XHTTP · UDP · MUX</div></div><div class="detail-card"><div class="k">WS Path</div><div class="v" id="wsPathValue">/ws</div></div><div class="detail-card"><div class="k">XHTTP Path</div><div class="v" id="xhttpPathValue">/xhttp</div></div><div class="detail-card"><div class="k">REALITY (optional)</div><div class="v" id="realityStatus">Checking…</div></div></div>
-            <p style="color:#aaa;line-height:1.6;margin-top:14px;font-size:12px">REALITY requires a raw TCP port and verified client IPs. It does not hide the service or outgoing traffic from the hosting provider.</p>
+            <div class="detail-grid"><div class="detail-card"><div class="k">Panel</div><div class="v">Panel v2</div></div><div class="detail-card"><div class="k">Transports</div><div class="v">WS · HTTP · UDP · MUX</div></div><div class="detail-card"><div class="k">WS Path</div><div class="v" id="wsPathValue">/ws</div></div><div class="detail-card"><div class="k">HTTP Path</div><div class="v" id="xhttpPathValue">/xhttp</div></div><div class="detail-card"><div class="k">Direct (optional)</div><div class="v" id="realityStatus">Checking…</div></div></div>
+            <p style="color:#aaa;line-height:1.6;margin-top:14px;font-size:12px">The optional direct channel needs a dedicated TCP port and verified client IPs. It does not hide the service or its traffic from the hosting provider.</p>
             <div class="backup-card" style="margin-top:14px">
                 <h4>Optional self-ping</h4>
                 <p id="keepaliveStatus" aria-live="polite">Checking…</p>
@@ -540,15 +540,15 @@
     <div class="modal-content wide">
         <h3 id="qrModalTitle">QR Codes</h3>
         <div class="qr-tabs">
-            <button class="qr-tab active" id="qrTabXhttp" onclick="setQrTab('xhttp')">XHTTP</button>
+            <button class="qr-tab active" id="qrTabXhttp" onclick="setQrTab('xhttp')">HTTP</button>
             <button class="qr-tab" id="qrTabWs" onclick="setQrTab('ws')">WebSocket</button>
-            <button class="qr-tab" id="qrTabReality" onclick="setQrTab('reality')" hidden>REALITY</button>
+            <button class="qr-tab" id="qrTabReality" onclick="setQrTab('reality')" hidden>Direct</button>
             <button class="qr-tab" id="qrTabSub" onclick="setQrTab('sub')">Subscription</button>
         </div>
         <div class="qr-single">
             <div class="qr-box"><img id="qrMainImg" alt="QR Code"></div>
-            <button class="action-btn copy" id="qrCopyBtn" style="justify-content:center;padding:12px 18px" onclick="copyQrLink(currentQrType)">Copy XHTTP</button>
-            <p id="qrRealityInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Raw TCP + REALITY. Do not enable Vision/flow.</p>
+            <button class="action-btn copy" id="qrCopyBtn" style="justify-content:center;padding:12px 18px" onclick="copyQrLink(currentQrType)">Copy HTTP</button>
+            <p id="qrRealityInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Direct TCP channel. Do not enable flow control.</p>
         </div>
         <div class="modal-actions">
             <button class="btn-cancel" onclick="closeQrModal()">Close</button>
@@ -631,7 +631,7 @@
     var pendingClientsRenderTimer = null;
     var pendingClientsRenderData = null;
 
-    document.getElementById('hostBadge').textContent = 'VLESS WS/XHTTP: ' + host + ':' + vlessPort;
+    document.getElementById('hostBadge').textContent = 'WS/HTTP: ' + host + ':' + vlessPort;
 
     function buildWsConfig(user) {
         var remark = encodeURIComponent((user.remark || 'user') + '-WS');
@@ -651,7 +651,7 @@
     }
 
     function buildXhttpConfig(user) {
-        var remark = encodeURIComponent((user.remark || 'user') + '-XHTTP');
+        var remark = encodeURIComponent((user.remark || 'user') + '-HTTP');
         var link = 'vless://' + user.uuid + '@' + host + ':' + vlessPort +
             '?encryption=none' +
             '&security=' + vlessSecurity +
@@ -1120,7 +1120,7 @@
         var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         var a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'mahan-panel-backup-' + new Date().toISOString().slice(0,10) + '.json';
+        a.download = 'service-backup-' + new Date().toISOString().slice(0,10) + '.json';
         a.click();
         URL.revokeObjectURL(a.href);
         showToast('Backup exported');
@@ -1342,7 +1342,7 @@
             if (generation !== qrRequestGeneration || currentQrUserId !== id || !data.link) return;
             currentRealityLink = data.link;
             document.getElementById('qrTabReality').hidden = false;
-        } catch (e) { /* WS and XHTTP remain available if the optional lookup fails. */ }
+        } catch (e) { /* WS and HTTP remain available if the optional lookup fails. */ }
     }
 
     function openQrModal(id) {
@@ -1368,7 +1368,7 @@
             var el = document.getElementById(tabs[t]);
             if (el) el.classList.toggle('active', t === type);
         });
-        var label = type === 'xhttp' ? 'XHTTP' : (type === 'ws' ? 'WebSocket' : (type === 'reality' ? 'REALITY' : 'Subscription'));
+        var label = type === 'xhttp' ? 'HTTP' : (type === 'ws' ? 'WebSocket' : (type === 'reality' ? 'Direct' : 'Subscription'));
         document.getElementById('qrCopyBtn').textContent = 'Copy ' + label;
         document.getElementById('qrRealityInfo').hidden = type !== 'reality';
         document.getElementById('qrMainImg').src = '/api/users/' + encodeURIComponent(currentQrUserId) + '/qr/' + type + '?ts=' + Date.now();
@@ -1417,7 +1417,7 @@
             '</div>' +
             '<div class="quick-actions">' +
                 '<button class="action-btn sub" onclick="openSubLink(\'' + subUrl + '\')">Open Sub</button>' +
-                '<button class="action-btn copy" onclick="copyLink(\'' + buildXhttpConfig(user).replace(/'/g, "\\'") + '\')">Copy XHTTP</button>' +
+                '<button class="action-btn copy" onclick="copyLink(\'' + buildXhttpConfig(user).replace(/'/g, "\\'") + '\')">Copy HTTP</button>' +
                 '<button class="action-btn copy" onclick="copyLink(\'' + buildWsConfig(user).replace(/'/g, "\\'") + '\')">Copy WS</button>' +
                 '<button class="action-btn" onclick="copyLink(\'' + user.uuid + '\')">Copy UUID</button>' +
             '</div>';

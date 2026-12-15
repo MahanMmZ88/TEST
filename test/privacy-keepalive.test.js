@@ -240,7 +240,7 @@ test('minimal public health hides details from anonymous users but preserves the
   const cookie = await login(panel.port);
   const res = await request(panel.port, 'GET', '/api/health', { headers: { cookie } });
   const health = JSON.parse(res.body);
-  assert.equal(health.build, 'optional-reality-r1');
+  assert.equal(health.build, 'stable-r1');
   assert.ok(health.transports.websocket && health.transports.xhttp && health.memory_guard);
   assert.match(res.headers['cache-control'], /no-store/);
 });
@@ -248,9 +248,9 @@ test('minimal public health hides details from anonymous users but preserves the
 test('public health remains detailed by default for existing monitoring', async (t) => {
   const panel = await launchPanel(t);
   const res = await request(panel.port, 'GET', '/api/health');
-  assert.equal(JSON.parse(res.body).build, 'optional-reality-r1');
+  assert.equal(JSON.parse(res.body).build, 'stable-r1');
   assert.equal(res.headers['x-powered-by'], undefined);
-  assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /optional-reality-r1/);
+  assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /stable-r1/);
 });
 
 test('production defaults to minimal anonymous health unless explicitly disabled', async (t) => {
@@ -259,10 +259,10 @@ test('production defaults to minimal anonymous health unless explicitly disabled
   assert.deepEqual(JSON.parse((await request(panel.port, 'GET', '/api/health')).body), { ok: true });
   const cookie = await login(panel.port);
   const health = JSON.parse((await request(panel.port, 'GET', '/api/health', { headers: { cookie } })).body);
-  assert.equal(health.build, 'optional-reality-r1');
+  assert.equal(health.build, 'stable-r1');
   assert.ok(health.transports && health.memory_guard);
   const forced = await launchPanel(t, { NODE_ENV: 'production', PUBLIC_HEALTH_MINIMAL: '0' });
-  assert.equal((await request(forced.port, 'GET', '/health')).body.toString(), 'ok - optional-reality-r1\n');
+  assert.equal((await request(forced.port, 'GET', '/health')).body.toString(), 'ok - stable-r1\n');
 });
 
 test('self-ping pause is authenticated, aborts pending pings, and leaves active WS/XHTTP usable', async (t) => {

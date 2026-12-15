@@ -68,7 +68,7 @@ test('REALITY QR uses the server-provided link and preserves the existing tabs',
   assert.equal(ui.element('qrTabReality').hidden, false);
   assert.equal(calls.find((call) => call.url.endsWith('/config/reality')).options.cache, 'no-store');
   ui.context.setQrTab('reality');
-  assert.equal(ui.element('qrCopyBtn').textContent, 'Copy REALITY');
+  assert.equal(ui.element('qrCopyBtn').textContent, 'Copy Direct');
   assert.equal(ui.element('qrRealityInfo').hidden, false);
   assert.match(ui.element('qrMainImg').src, /^\/api\/users\/alice\/qr\/reality\?ts=/);
   ui.context.copyQrLink('reality');
@@ -83,7 +83,7 @@ test('REALITY QR uses the server-provided link and preserves the existing tabs',
 
 test('disabled or failed REALITY does not add a tab or disrupt WS/XHTTP', async () => {
   const ui = dashboard(async (url) => {
-    if (url === '/api/health') return response({ transports: { reality: { status: 'failed', reason: 'xray_exited' } } });
+    if (url === '/api/health') return response({ transports: { reality: { status: 'failed', reason: 'sidecar_exited' } } });
     return response({}, false);
   });
   ui.context.currentUsers = [{ id: 'alice', remark: 'Alice', uuid: 'uuid-alice', sub_id: 'sub-alice' }];
@@ -93,9 +93,9 @@ test('disabled or failed REALITY does not add a tab or disrupt WS/XHTTP', async 
   ui.context.setQrTab('ws');
   assert.equal(ui.element('qrCopyBtn').textContent, 'Copy WebSocket');
   ui.context.setQrTab('xhttp');
-  assert.equal(ui.element('qrCopyBtn').textContent, 'Copy XHTTP');
+  assert.equal(ui.element('qrCopyBtn').textContent, 'Copy HTTP');
   await ui.context.refreshRealityStatus();
-  assert.equal(ui.element('realityStatus').textContent, 'failed (xray_exited)');
+  assert.equal(ui.element('realityStatus').textContent, 'failed (sidecar_exited)');
 });
 
 test('late REALITY config for another user or a closed modal is discarded', async () => {

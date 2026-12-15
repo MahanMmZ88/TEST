@@ -15,7 +15,7 @@ const sourceXray = process.env.XRAY_BIN || '/usr/local/bin/xray';
 const requested = Number(process.env.REALITY_TEST_CGROUP_MIB || 512);
 if (!Number.isInteger(requested) || requested < 256 || requested > 2048) throw new Error('REALITY_TEST_CGROUP_MIB must be 256..2048');
 const group = `/sys/fs/cgroup/arena-reality-${process.pid}`;
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-reality-cgroup-'));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-direct-cgroup-'));
 let created = false;
 let failure = null;
 
@@ -37,7 +37,7 @@ try {
   fs.chmodSync(node, 0o755);
   fs.chmodSync(xray, 0o755);
   try {
-    const output = execFileSync(process.execPath, [path.join(__dirname, 'xray-reality-integration.js')], {
+    const output = execFileSync(process.execPath, [path.join(__dirname, 'sidecar-direct-integration.js')], {
       cwd: ROOT, env: { ...process.env, XRAY_BIN: xray, REALITY_TEST_CGROUP: group, REALITY_TEST_NODE: node },
       encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024
     });

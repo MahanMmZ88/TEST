@@ -263,7 +263,7 @@ async function run() {
   const binaryHash = crypto.createHash('sha256').update(fs.readFileSync(XRAY)).digest('hex');
   assert.equal(binaryHash, XRAY_SHA256, 'test requires the pinned official Xray executable');
   const version = execFileSync(XRAY, ['version'], { encoding: 'utf8' }).split('\n')[0];
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-reality-test-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-direct-test-'));
   const clients = new Set();
   const auxiliaries = new Set();
   const sockets = new Set();

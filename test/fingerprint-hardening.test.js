@@ -241,7 +241,7 @@ test('legacy behavior remains available through explicit opt-in flags', async (t
     XHTTP_CORS: '1',
     WS_CLOSE_REASON_DETAIL: '1'
   });
-  assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /optional-reality-r1/);
+  assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /stable-r1/);
   const options = await request(panel.port, 'OPTIONS', '/xhttp/abc');
   assert.equal(options.headers['access-control-allow-origin'], '*');
   const ws = new WebSocket(`ws://127.0.0.1:${panel.port}/ws`);
@@ -249,5 +249,5 @@ test('legacy behavior remains available through explicit opt-in flags', async (t
   await once(ws, 'open');
   const closed = new Promise((resolve) => ws.on('close', (code, reason) => resolve(String(reason))));
   ws.send(Buffer.alloc(19));
-  assert.equal(await closed, 'bad vless request');
+  assert.equal(await closed, 'bad client request');
 });

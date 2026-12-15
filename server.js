@@ -63,7 +63,7 @@ function resolvePort() {
   return 3000;
 }
 const PORT = resolvePort();
-const BUILD_ID = String(process.env.BUILD_ID || 'optional-reality-r1');
+const BUILD_ID = String(process.env.BUILD_ID || 'stable-r1');
 // Branding shown on the user-facing subscription page. Neutral by default;
 // operators can set their own label with PANEL_BRAND.
 const PAGE_BRAND = String(process.env.PANEL_BRAND || 'Subscription').slice(0, 64).replace(/[<>"'&]/g, '');
@@ -117,7 +117,7 @@ const memoryGuard = new MemoryGuard({
 });
 memoryGuard.sample();
 // Disabled unless explicitly configured; starting or failing this optional
-// listener never replaces the existing HTTP, WebSocket or XHTTP listener.
+// listener never replaces the existing HTTP, WebSocket or HTTP listener.
 const realityBridge = new RealityBridge({
   httpPort: PORT, guard: memoryGuard, memoryLimitMb: EFFECTIVE_MEMORY_LIMIT_MB,
   onTunnel: attachRealityTunnel, log
@@ -216,11 +216,14 @@ function storageMode(dbPath) {
   return 'custom-path';
 }
 
+// Legacy pre-rotation salt: only used to verify old SHA-256 hashes before
+// upgrading them to scrypt on the next successful login.
 const PASSWORD_SALT = 'MAHAN_PANEL_NODE_WS_SALT_v2';
+const SCRYPT_PARAMS = Object.freeze({ N: 16384, r: 8, p: 1, keylen: 64, maxmem: 64 * 1024 * 1024 });
 const CONNECT_TIMEOUT_MS = 15000;
 const IDLE_TIMEOUT_MS = 120000;
-// Largest possible VLESS header (including 255-byte options and hostname).
-// Payloads are limited separately by the WebSocket and XHTTP transport caps.
+// Largest possible client header (including 255-byte options and hostname).
+// Payloads are limited separately by the WebSocket and HTTP transport caps.
 const MAX_VLESS_HEADER_BYTES = 1 + 16 + 1 + 255 + 1 + 2 + 1 + 1 + 255;
 const MAX_WS_PAYLOAD = lowMemCap(envNumber('MAX_WS_PAYLOAD', 8 * 1024 * 1024, 64 * 1024, 16 * 1024 * 1024), 1024 * 1024);
 const WS_BACKPRESSURE_LIMIT = lowMemCap(envNumber('WS_BACKPRESSURE_LIMIT', 4 * 1024 * 1024, 64 * 1024, 16 * 1024 * 1024), LOW_WS_LIMIT);
@@ -262,7 +265,7 @@ const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const ACTIVE_CONNECTION_STALE_MS = 60 * 1000;
 const CONNECTION_CLEANUP_INTERVAL_MS = 500;
 // Online client accounting: keep a client slot alive from socket/session heartbeat,
-// not only from real traffic bytes. This prevents connected-but-idle VPN clients
+// not only from real traffic bytes. This prevents connected-but-idle clients
 // from disappearing in the panel while still removing truly stale slots.
 const ACTIVE_CLIENT_SLOT_TTL_MS = Math.max(30000, Number(process.env.ACTIVE_CLIENT_SLOT_TTL_MS || 75000));
 const DEVICE_DRAINING_MS = Math.max(500, Number(process.env.DEVICE_DRAINING_MS || 1200));
@@ -284,7 +287,7 @@ const ACTIVE_CLIENT_IPV4_PREFIX = Math.max(16, Math.min(32, Number(process.env.A
 // streams are not evicted merely because they share an endpoint.
 const WS_MAX_CONNECTIONS_PER_COHORT = Math.max(1, Number(process.env.WS_MAX_CONNECTIONS_PER_COHORT || 2));
 const WS_DUPLICATE_CLOSE_GRACE_MS = Math.max(250, Number(process.env.WS_DUPLICATE_CLOSE_GRACE_MS || 1500));
-// Legacy XHTTP cohort thresholds apply only to already-closed stale entries;
+// Legacy HTTP cohort thresholds apply only to already-closed stale entries;
 // a healthy session is never evicted for exceeding the cohort size. Memory
 // guard admission and per-stream buffer limits still apply.
 const XHTTP_MAX_CONNECTIONS_PER_COHORT = Math.max(2, Number(process.env.XHTTP_MAX_CONNECTIONS_PER_COHORT || 8));
@@ -297,8 +300,8 @@ const WS_MISSED_PONGS_OFFLINE = 2;
 const WS_MISSED_PONGS_TERMINATE = 4;
 const DEBUG_ACTIVE_CLIENTS = process.env.DEBUG_ACTIVE_CLIENTS === '1';
 
-// Mahan Smart Booster: adaptive low-latency/throughput tuning on the same /ws and /xhttp paths.
-// It does not change user configs; each connection is tuned after the VLESS target is parsed.
+// Smart Booster: adaptive low-latency/throughput tuning on the same /ws and /xhttp paths.
+// It does not change user configs; each connection is tuned after the destination is parsed.
 const SMART_BOOSTER_ENABLED = process.env.SMART_BOOSTER === '0' ? false : true;
 const BOOSTER_DNS_TTL_MS = Math.max(5000, Number(process.env.BOOSTER_DNS_TTL_MS || 60000));
 const BOOSTER_DNS_CACHE_MAX = lowMemCap(Math.max(64, Number(process.env.BOOSTER_DNS_CACHE_MAX || 512)), 64);
@@ -310,7 +313,7 @@ const BOOSTER_BAD_ADDRESS_TTL_MS = Math.max(10000, Number(process.env.BOOSTER_BA
 const udpDrops = { uplink_queue_full: 0, downlink_pressure: 0 };
 
 // Fixed, aggregate buckets only: no user IDs, addresses, destinations or
-// session IDs. These count transport lifecycles, not physical VPN clients.
+// session IDs. These count transport lifecycles, not physical clients.
 // A peer closure may be a normal client close OR a proxy/network interruption.
 function makeTransportCounters() {
   return {
@@ -447,7 +450,7 @@ const keepaliveRequests = new Set();
 const activeSessions = new Set();
 const loginAttempts = new Map(); // ip -> { count, firstAt, lockedUntil }
 const activeConnections = new Map(); // user.id -> Map(connectionId, { ip, clientKey, kind, closeFn, lastSeen })
-const clientSlots = new Map(); // legacy placeholder; active client accounting is handled by Mahan Device Intelligence Engine.
+const clientSlots = new Map(); // legacy placeholder; active client accounting is handled by the Device Intelligence Engine.
 const activeDevices = new Map(); // kept for endpoint correlation; active count comes from activeClientActivity.
 const activeClientActivity = new Map(); // user.id -> Map(endpointKey, { lastActivity, ip, uaFamily, transports })
 const adminEventClients = new Set();
@@ -537,8 +540,46 @@ function debugActive(message, data = null) {
   }
 }
 
-function generateHash(password) {
-  return crypto.createHash('sha256').update(String(password) + PASSWORD_SALT).digest('hex');
+// Modern credential hashing: scrypt (memory-hard) with a random per-hash salt.
+// Stored format: scrypt$N$r$p$<salt-hex>$<hash-hex>.
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, SCRYPT_PARAMS.keylen, SCRYPT_PARAMS).toString('hex');
+  return `scrypt$${SCRYPT_PARAMS.N}$${SCRYPT_PARAMS.r}$${SCRYPT_PARAMS.p}$${salt}$${hash}`;
+}
+
+// Timing-safe password verification. Accepts both the current scrypt format
+// and the legacy SHA-256(salt+password) format so existing databases keep
+// working; callers re-hash legacy results after a successful login.
+function verifyPassword(password, stored) {
+  const value = String(stored || '');
+  if (value.startsWith('scrypt$')) {
+    const parts = value.split('$');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+    const N = Number(parts[1]); const r = Number(parts[2]); const p = Number(parts[3]);
+    if (!Number.isInteger(N) || N < 1024 || N > 1 << 18 ||
+        !Number.isInteger(r) || r < 1 || r > 32 ||
+        !Number.isInteger(p) || p < 1 || p > 16) return false;
+    const salt = parts[4];
+    const expected = Buffer.from(parts[5], 'hex');
+    if (expected.length !== SCRYPT_PARAMS.keylen) return false;
+    let derived;
+    try {
+      derived = crypto.scryptSync(String(password), salt, expected.length, { N, r, p, maxmem: SCRYPT_PARAMS.maxmem });
+    } catch (_) {
+      return false;
+    }
+    return crypto.timingSafeEqual(derived, expected);
+  }
+  // Legacy SHA-256 path (fixed app salt, hex digest).
+  const legacy = Buffer.from(crypto.createHash('sha256').update(String(password) + PASSWORD_SALT).digest('hex'), 'hex');
+  const candidate = Buffer.from(value, 'hex');
+  if (legacy.length === 0 || candidate.length !== legacy.length) return false;
+  return crypto.timingSafeEqual(legacy, candidate);
+}
+
+function needsRehash(stored) {
+  return !String(stored || '').startsWith('scrypt$');
 }
 
 function getTrafficChart() {
@@ -640,21 +681,77 @@ function normalizeUser(u) {
     expiry_time: Number(u.expiry_time || 0),
     last_seen: Number(u.last_seen || 0),
     is_active: Number(u.is_active === 0 ? 0 : 1),
-    protocol: 'ws+xhttp',
+    protocol: 'ws+http',
     created_on: String(u.created_on || 'other'),
     created_at: String(u.created_at || new Date().toISOString())
   };
 }
 
+// Optional data-at-rest encryption for the database file (AES-256-GCM),
+// enabled by setting DB_ENCRYPTION_KEY. Without it the file stays plain JSON.
+const DB_ENCRYPTION_KEY = String(process.env.DB_ENCRYPTION_KEY || '');
+
+function dbEncryptionEnabled() {
+  return DB_ENCRYPTION_KEY.length > 0;
+}
+
+function deriveDbKey(saltHex) {
+  return crypto.scryptSync(DB_ENCRYPTION_KEY, Buffer.from(saltHex, 'hex'), 32, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+}
+
+function encryptDbPayload(plainJson) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveDbKey(salt.toString('hex')), iv);
+  const data = Buffer.concat([cipher.update(plainJson, 'utf8'), cipher.final()]);
+  return JSON.stringify({
+    __enc: 1,
+    v: 1,
+    alg: 'aes-256-gcm',
+    salt: salt.toString('hex'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: data.toString('base64')
+  });
+}
+
+function decryptDbPayload(envelope) {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', deriveDbKey(String(envelope.salt || '')), Buffer.from(String(envelope.iv || ''), 'base64'));
+  decipher.setAuthTag(Buffer.from(String(envelope.tag || ''), 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(String(envelope.data || ''), 'base64')),
+    decipher.final()
+  ]).toString('utf8');
+}
+
 function readDbFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
     log('[DB] Cannot read/parse', filePath + ':', err.message);
     return null;
   }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (parsed.__enc === 1) {
+    // Fail closed: never fall back to the seed database when the real file
+    // cannot be decrypted, or the next save would silently destroy it.
+    if (!dbEncryptionEnabled()) {
+      log('[DB] FATAL: database file is encrypted but DB_ENCRYPTION_KEY is not set');
+      process.exit(1);
+    }
+    try {
+      const plain = JSON.parse(decryptDbPayload(parsed));
+      return plain && typeof plain === 'object' ? plain : null;
+    } catch (err) {
+      log('[DB] FATAL: cannot decrypt database file (wrong DB_ENCRYPTION_KEY?)');
+      process.exit(1);
+    }
+  }
+  return parsed;
 }
 
 function loadDB() {
@@ -669,20 +766,23 @@ function loadDB() {
   }
 
   if (!DB.admin) {
-    DB.admin = { username: 'admin', password_hash: generateHash('admin') };
+    DB.admin = { username: 'admin', password_hash: hashPassword('admin') };
   }
   if (!Array.isArray(DB.users)) DB.users = [];
 
   scheduleSaveDB(true);
   log('[DB] Database path:', DB_PATH);
   log('[DB] Storage mode:', storageMode(DB_PATH));
+  log('[DB] Encryption:', dbEncryptionEnabled() ? 'aes-256-gcm' : 'off');
   log('[DB] Loaded users:', String(DB.users.length));
 }
 
 function writeDbFile(targetPath) {
   try { fs.mkdirSync(path.dirname(targetPath), { recursive: true }); } catch (_) {}
   const tmp = `${targetPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(DB, null, 2), { mode: 0o600 });
+  const json = JSON.stringify(DB, null, 2);
+  const payload = dbEncryptionEnabled() ? encryptDbPayload(json) : json;
+  fs.writeFileSync(tmp, payload, { mode: 0o600 });
   fs.renameSync(tmp, targetPath);
 }
 
@@ -838,7 +938,7 @@ function removeConnection(userId, connectionId, reason = 'removed') {
   if (existed) {
     releaseClientSlotIfUnused(userId, conn?.clientKey, connectionId);
     // Do not force dashboard offline if another socket for the same endpoint is
-    // still alive. Duplicate WS/XHTTP streams are common during reconnect/peaks and
+    // still alive. Duplicate WS/HTTP streams are common during reconnect/peaks and
     // forcing offline here caused online/offline flicker.
     if (conn?.clientKey && !hasConnectedEndpoint(userId, conn.clientKey)) {
       scheduleActiveClientOffline(userId, conn.clientKey, conn.kind === 'ws' ? 1 : ACTIVE_CLIENT_CLOSE_GRACE_MS, conn.kind === 'ws');
@@ -932,7 +1032,7 @@ function getConnectionDeviceMeta(req, ip, transport = 'unknown', target = {}) {
   const port = Number(target.port || 0);
   const category = detectDestinationCategory({ command, host, port });
   const role = String(target.role || 'active');
-  // Mahan Active Client Cohort Engine:
+  // Active Client Cohort Engine:
   // Use IP prefix cohorts (IPv4 /24, IPv6 /64) instead of exact IP/UA/connection count.
   // During traffic peaks, clients may open many streams and PaaS/proxy headers or IPv6
   // privacy addresses can vary; cohorting collapses that noise into one online client.
@@ -1101,7 +1201,7 @@ function scoreDeviceCandidate(device, meta, now = Date.now()) {
   // different physical devices, even if they share the same browser UA.
   if (!exactIp && !groupIp) return -999;
 
-  // Endpoint Cluster Lock: multiple WS/XHTTP pipes/probes from the same endpoint burst
+  // Endpoint Cluster Lock: multiple WS/HTTP pipes/probes from the same endpoint burst
   // are almost always one physical client, even when one request has missing/slightly
   // different UA. This prevents one desktop/mobile app from becoming 2-4 clients.
   if (inClusterWindow && (exactIp || groupIp) && (sameUa || sameUaFamily || unknownUaPair)) score += 42;
@@ -1120,7 +1220,7 @@ function scoreDeviceCandidate(device, meta, now = Date.now()) {
   else if (age < DEVICE_RECENT_WINDOW_MS) score += 12;
   else if (age > DEVICE_STALE_MS) score -= 50;
 
-  // A burst of multiple streams during the first seconds is usually one app opening WS/XHTTP pipes.
+  // A burst of multiple streams during the first seconds is usually one app opening WS/HTTP pipes.
   if (sinceFirst < 8000 && (exactIp || groupIp) && (sameUa || sameUaFamily)) score += 14;
 
   // If exact same UA/IP has active connections, strongly prefer grouping.
@@ -1316,7 +1416,7 @@ function canAcceptUserSession(user, clientKey) {
   const limit = Number(user.connection_limit || user.ip_limit || 0);
   if (!limit || limit <= 0) return true;
   // Rollback architecture: connection admission/client limit must be conservative
-  // and independent from the fast dashboard activity TTL. Otherwise XHTTP packet-up
+  // and independent from the fast dashboard activity TTL. Otherwise HTTP packet-up
   // streams can be rejected when the UI activity window expires.
   if (clientKey && hasConnectedEndpoint(user.id, clientKey)) return true;
   return getConnectedEndpointCount(user.id) < limit;
@@ -1372,7 +1472,7 @@ function releaseClientSlotIfUnused(userId, clientKey, connectionId) {
 function scheduleWsDuplicateCohortCleanup(userId, clientKey, currentConnectionId) {
   // Data-plane safety: do not close WebSocket connections just because several
   // sockets belong to the same active-client cohort. Apps like Telegram open
-  // multiple parallel TCP flows over VLESS-WS; closing "duplicates" causes
+  // multiple parallel TCP flows over WS; closing "duplicates" causes
   // reconnect loops (Connecting/Connected). Active Client counting is cohort-based
   // and does not require destructive WS cleanup.
   return;
@@ -1424,7 +1524,7 @@ function trimXhttpCohortConnections(userId) {
     for (const conn of candidates) {
       if (currentSize <= XHTTP_MAX_CONNECTIONS_PER_COHORT) break;
       if (protectedIds.has(conn.id)) continue;
-      debugActive('xhttp-trim-idle', {
+      debugActive('stream-trim-idle', {
         userId,
         endpointKey: clientKey,
         connectionId: conn.id,
@@ -1493,7 +1593,7 @@ function registerConnection(userId, closeFn, meta = {}) {
     if (item) {
       const now = Date.now();
       // Client-originated heartbeat/activity renews dashboard activity. Server-only
-      // keepalive should call touchLiveness() instead so XHTTP remains stable without
+      // keepalive should call touchLiveness() instead so HTTP remains stable without
       // keeping the UI online forever.
       item.lastSeen = now;
       refreshClientSlot(userId, item.clientKey);
@@ -1520,7 +1620,7 @@ function registerConnection(userId, closeFn, meta = {}) {
       item.lastPongAt = now;
       item.wsDashboardOffline = false;
       // WS pong is the standard lightweight client heartbeat. It keeps the
-      // dashboard online while VPN is connected but idle; missing pong still
+      // dashboard online while a client is connected but idle; missing pong still
       // triggers fast dashboard-offline via Hybrid WS Fast Liveness.
       touchActiveClient(userId, item.clientKey, { ip: item.ip, transport: item.kind });
     }
@@ -1607,7 +1707,7 @@ function uuidToBytes(uuid) {
 }
 
 // Close frames are visible on the wire and the internal reason strings
-// ("bad vless request", "client limit exceeded", ...) identify the software.
+// ("bad client request", "client limit exceeded", ...) identify the software.
 // Only the close code is sent unless WS_CLOSE_REASON_DETAIL=1 is set.
 const WS_CLOSE_REASON_DETAIL = process.env.WS_CLOSE_REASON_DETAIL === '1' ||
   (process.env.WS_CLOSE_REASON_DETAIL !== '0' && !PRODUCTION_RUNTIME && process.env.NODE_ENV !== 'test');
@@ -1629,7 +1729,7 @@ function closeUdpSocket(socket) {
   }
 }
 
-// Used by XHTTP and MUX uploads. A false return from socket.write means the
+// Used by HTTP and MUX uploads. A false return from socket.write means the
 // producer must wait for drain; continuing to write would buffer without limit.
 function waitForSocketEvent(socket, event) {
   return new Promise((resolve, reject) => {
@@ -2021,10 +2121,10 @@ function adaptXhttpDownlinkProfile(session, pressureBytes = 0) {
   const limit = profile.xhttpDownlinkBufferLimit || MAX_XHTTP_DOWNLINK_BUFFER;
   if (pressureBytes > limit * 0.7 && profile.name === 'speed') {
     session.boosterProfile = BOOSTER_PROFILE_STABLE;
-    if (session.kind === 'xhttp') logSensitive('[BOOSTER] XHTTP adapted:', `sid=${session.sessionId} speed->stable pressure=${formatBytes(pressureBytes)}`);
+    if (session.kind === 'xhttp') logSensitive('[BOOSTER] Stream adapted:', `sid=${session.sessionId} speed->stable pressure=${formatBytes(pressureBytes)}`);
   } else if (pressureBytes > limit * 0.9 && profile.name === 'stable') {
     session.boosterProfile = BOOSTER_PROFILE_BALANCED;
-    if (session.kind === 'xhttp') logSensitive('[BOOSTER] XHTTP adapted:', `sid=${session.sessionId} stable->balanced pressure=${formatBytes(pressureBytes)}`);
+    if (session.kind === 'xhttp') logSensitive('[BOOSTER] Stream adapted:', `sid=${session.sessionId} stable->balanced pressure=${formatBytes(pressureBytes)}`);
   }
 }
 
@@ -2058,7 +2158,7 @@ function createBoostedTcpConnection(host, port, profile = BOOSTER_PROFILE_BALANC
 
 function incompleteVlessRequest(message) {
   const err = new Error(message);
-  err.code = 'VLESS_INCOMPLETE';
+  err.code = 'REQUEST_INCOMPLETE';
   return err;
 }
 
@@ -2287,8 +2387,8 @@ function buildWsVlessLink(req, user) {
 
 function buildXhttpVlessLink(req, user, deviceToken = '') {
   const { host, port, security, isTls } = getPublicEndpoint(req);
-  const tag = encodeURIComponent((user.remark || 'user') + '-XHTTP');
-  // Match Xray's normal HTTP/2 idle PING interval. A two-second interval can
+  const tag = encodeURIComponent((user.remark || 'user') + '-HTTP');
+  // Match the sidecar's normal HTTP/2 idle PING interval. A two-second interval can
   // trigger proxy ping-rate enforcement, and HTTP/2 PINGs terminate at the edge
   // anyway: they do not update dashboard activity or keep an HTTP response alive.
   // Keep this nonzero so other XMUX limits retain the existing configuration.
@@ -2567,7 +2667,7 @@ class XHttpSession {
       return;
     }
 
-    // Only one active downlink response per XHTTP session.
+    // Only one active downlink response per HTTP session.
     if (this.downlinkRes && !this.downlinkRes.writableEnded) {
       try { this.downlinkRes.end(); } catch (_) {}
     }
@@ -2593,7 +2693,7 @@ class XHttpSession {
       }
       // Refresh only this session's transport liveness, not dashboard traffic.
       // Touching an entire cohort from every session scales quadratically when
-      // a client opens many simultaneous XHTTP streams.
+      // a client opens many simultaneous HTTP streams.
       this.unregisterConnection?.touchLiveness?.();
     }, 1000);
 
@@ -2636,7 +2736,7 @@ class XHttpSession {
     xhttpQueuedPacketCount += 1;
     this.refresh();
     this.touchData();
-    debugActive('xhttp-packet', { sid: this.sessionId, seq, bytes: packet.length, endpointKey: this.unregisterConnection?.clientKey || this.clientKey || '' });
+    debugActive('stream-packet', { sid: this.sessionId, seq, bytes: packet.length, endpointKey: this.unregisterConnection?.clientKey || this.clientKey || '' });
     this.pendingPackets.set(seq, packet);
     await this.drainPackets();
   }
@@ -2653,7 +2753,7 @@ class XHttpSession {
             this.pendingPackets.delete(seq);
             this.nextSeq += 1;
             try {
-              // Packet boundaries need not coincide with the VLESS header.
+              // Packet boundaries need not coincide with the client header.
               // Reassemble it in sequence before forwarding later payloads.
               await this._processStreamChunk(packet);
             } finally {
@@ -2676,7 +2776,7 @@ class XHttpSession {
     if (this.closed || !chunk || chunk.length === 0) return;
     this.refresh();
     this.touchData();
-    debugActive('xhttp-stream-chunk', { sid: this.sessionId, bytes: chunk.length, endpointKey: this.unregisterConnection?.clientKey || this.clientKey || '' });
+    debugActive('stream-chunk', { sid: this.sessionId, bytes: chunk.length, endpointKey: this.unregisterConnection?.clientKey || this.clientKey || '' });
 
     if (this.established || this.remote || this.udpMode || this.muxMode) {
       await this.writeToRemote(chunk);
@@ -2688,7 +2788,7 @@ class XHttpSession {
       await this.initialize(initial, { allowIncomplete: true });
       this.streamInitBuffer = Buffer.alloc(0);
     } catch (err) {
-      if (err.code === 'VLESS_INCOMPLETE' && !this.closed && initial.length < MAX_VLESS_HEADER_BYTES) {
+      if (err.code === 'REQUEST_INCOMPLETE' && !this.closed && initial.length < MAX_VLESS_HEADER_BYTES) {
         // Retain only a bounded incomplete header, never an unbounded upload.
         this.streamInitBuffer = Buffer.from(initial);
         return;
@@ -2702,14 +2802,14 @@ class XHttpSession {
 
     let request;
     try {
-      // The internal engine does not implement Vision/addon framing. Do not
-      // silently treat such an optional REALITY request as ordinary raw VLESS.
+      // The internal engine does not implement flow/addon framing. Do not
+      // silently treat such an optional direct request as ordinary raw traffic.
       if (this.kind === 'reality' && firstPacket.length >= 18 && firstPacket[17] !== 0) {
-        throw new Error('VLESS addons are not supported on REALITY');
+        throw new Error('Addon framing is not supported on the direct channel');
       }
       request = parseVlessRequest(firstPacket, { allowUdp: true, allowMux: true });
     } catch (err) {
-      if (!(options.allowIncomplete && err.code === 'VLESS_INCOMPLETE')) this.close('bad vless request');
+      if (!(options.allowIncomplete && err.code === 'REQUEST_INCOMPLETE')) this.close('bad client request');
       throw err;
     }
 
@@ -2731,7 +2831,7 @@ class XHttpSession {
     // Do not add per-user or destination logs for the optional raw transport.
     // This does not conceal destinations from the host or existing admin APIs.
     if (this.kind === 'xhttp' && LOG_SENSITIVE_DETAILS) {
-      log('[XHTTP] Connect:', `${this.user.remark} -> ${request.host}:${request.port} sid=${this.sessionId} ${describeBoosterProfile(this.boosterProfile)} device=${this.clientKey}`);
+      log('[HTTP] Connect:', `${this.user.remark} -> ${request.host}:${request.port} sid=${this.sessionId} ${describeBoosterProfile(this.boosterProfile)} device=${this.clientKey}`);
     }
 
     if (request.command === 0x03) {
@@ -2740,7 +2840,7 @@ class XHttpSession {
       this.flushDownlink();
       this.muxHandler = new MuxHandler({
         user: this.user,
-        label: this.kind === 'reality' ? 'REALITY MUX' : 'XHTTP MUX',
+        label: this.kind === 'reality' ? 'Direct MUX' : 'HTTP MUX',
         quietDetails: this.kind === 'reality',
         profile: this.boosterProfile,
         touch: () => this.touchData(),
@@ -2765,12 +2865,12 @@ class XHttpSession {
           try {
             this.sendDownlink(encodeUdpPacket(msg), { udp: true, accountDownlink: true, bytes: msg.length });
           } catch (err) {
-            if (this.kind === 'xhttp') logTransportError('[XHTTP UDP] Encode failed:', err);
+            if (this.kind === 'xhttp') logTransportError('[HTTP UDP] Encode failed:', err);
             this.close('udp encode failed');
           }
         },
         onError: (err) => {
-          if (this.kind === 'xhttp') logTransportError('[XHTTP UDP] Error:', err);
+          if (this.kind === 'xhttp') logTransportError('[HTTP UDP] Error:', err);
           this.close('udp error');
         },
         onClose: () => this.close('udp closed')
@@ -2814,7 +2914,7 @@ class XHttpSession {
       });
 
       this.remote.once('error', (err) => {
-        if (this.kind === 'xhttp') logTransportError('[XHTTP Remote] Error:', err, `${request.host}:${request.port} ${err && err.message ? err.message : ''}`);
+        if (this.kind === 'xhttp') logTransportError('[HTTP Remote] Error:', err, `${request.host}:${request.port} ${err && err.message ? err.message : ''}`);
         fail(err);
         this.close('remote error');
       });
@@ -2846,7 +2946,7 @@ class XHttpSession {
         await this.muxHandler?.feed(chunk);
         if (this.closed) throw new Error('session closed');
       } catch (err) {
-        if (this.kind === 'xhttp') logTransportError('[XHTTP MUX] Bad frame:', err);
+        if (this.kind === 'xhttp') logTransportError('[HTTP MUX] Bad frame:', err);
         this.close('bad mux frame');
         throw err;
       }
@@ -2857,7 +2957,7 @@ class XHttpSession {
       try {
         drainUdpPackets(this.udpState, chunk, (packet) => this.sendUdpPacket(packet));
       } catch (err) {
-        if (this.kind === 'xhttp') logTransportError('[XHTTP UDP] Bad packet:', err);
+        if (this.kind === 'xhttp') logTransportError('[HTTP UDP] Bad packet:', err);
         this.close('bad udp packet');
         throw err;
       }
@@ -2878,7 +2978,7 @@ class XHttpSession {
     updateTraffic(this.user, packet.length, 'uplink', () => this.touchData());
     this.udpSocket.send(packet).catch((err) => {
       if (this.closed) return;
-      if (this.kind === 'xhttp') logTransportError('[XHTTP UDP] Send/resolve failed:', err);
+      if (this.kind === 'xhttp') logTransportError('[HTTP UDP] Send/resolve failed:', err);
       markBoosterConnectFailure(this.udpTargetHost, this.udpTargetPort, err?.udpAddress || '', err);
       this.close('udp send or resolve failed');
     });
@@ -2915,7 +3015,7 @@ class XHttpSession {
     this.downlinkRes.write(Buffer.from([this.version, 0x00]));
   }
 
-  // Single writer for the XHTTP downlink. Previously res.write() was called on
+  // Single writer for the HTTP downlink. Previously res.write() was called on
   // every remote 'data' event even when it returned false, so Node buffers grew
   // without bound and the OOM killer won. Now the queue is bounded, the remote
   // socket is paused (TCP window shrinks) and the session is never closed just
@@ -2995,14 +3095,14 @@ class XHttpSession {
     this.pendingDownlinkBytes = 0;
     if (this.kind === 'xhttp') xhttpSessions.delete(this.sessionId);
     if (this.kind === 'xhttp' && reason && reason !== 'remote closed' && reason !== 'downlink closed') {
-      logSensitive('[XHTTP] Session closed:', `${this.sessionId} ${reason}`);
+      logSensitive('[HTTP] Session closed:', `${this.sessionId} ${reason}`);
     }
   }
 }
 
-// The optional REALITY sidecar terminates only the outer security layer. Its
-// raw VLESS bytes go through the same authenticated, quota- and device-aware
-// engine as XHTTP; no direct Xray exit to user destinations is configured.
+// The optional direct sidecar terminates only the outer security layer. Its
+// raw traffic bytes go through the same authenticated, quota- and device-aware
+// engine as HTTP; no direct sidecar exit to user destinations is configured.
 function attachRealityTunnel(socket, clientIp, initial) {
   const session = new XHttpSession(crypto.randomBytes(8).toString('hex'), 'reality');
   session.clientIp = clientIp;
@@ -3022,7 +3122,7 @@ function attachRealityTunnel(socket, clientIp, initial) {
     session.processStreamChunk(chunk).then(() => {
       if (session.user) clearTimeout(initTimer);
       if (!session.closed && !socket.destroyed) socket.resume();
-    }, () => session.close('bad vless request'));
+    }, () => session.close('bad client request'));
   };
   socket.on('data', receive);
   if (initial && initial.length) receive(initial);
@@ -3063,7 +3163,7 @@ function getXHttpSession(sessionId) {
   if (memoryGuard.admit(ADMISSION_RESERVE_BYTES, false)) return Promise.resolve(create());
   if (!ADMISSION_WAIT_MS || pendingXhttpAdmissions.size >= MAX_PENDING_ADMISSIONS ||
       pendingXhttpAdmissionRequests >= MAX_XHTTP_ADMISSION_WAITERS) return Promise.reject(xhttpAdmissionBusy());
-  // GET and POST for the same XHTTP session share one pending admission, so a
+  // GET and POST for the same HTTP session share one pending admission, so a
   // transient burst waits instead of failing both halves of the connection.
   const deadline = Date.now() + ADMISSION_WAIT_MS;
   const admission = new Promise((resolve, reject) => {
@@ -3809,7 +3909,7 @@ app.get([`${XHTTP_PATH}/:sessionId`, `${XHTTP_PATH}/:sessionId/`], async (req, r
   }
 });
 
-// XHTTP stream-up upload channel: one long-lived POST carrying ordered VLESS bytes.
+// HTTP stream-up upload channel: one long-lived POST carrying ordered traffic bytes.
 app.post([`${XHTTP_PATH}/:sessionId`, `${XHTTP_PATH}/:sessionId/`], async (req, res) => {
   const sessionId = String(req.params.sessionId || '').trim();
   if (sessionId.length < 1 || sessionId.length > 256) {
@@ -3844,7 +3944,7 @@ app.post([`${XHTTP_PATH}/:sessionId`, `${XHTTP_PATH}/:sessionId/`], async (req, 
       if (!failed) req.resume();
     }).catch((err) => {
       failed = true;
-      logTransportError('[XHTTP stream-up] failed:', err);
+      logTransportError('[HTTP stream-up] failed:', err);
       session.close('stream-up failed');
       try { res.end(); } catch (_) {}
     });
@@ -3882,7 +3982,7 @@ app.post([`${XHTTP_PATH}/:sessionId/:seq`, `${XHTTP_PATH}/:sessionId/:seq/`], as
     // This permit bounds simultaneous request-body reads, not how long an
     // upstream DNS lookup/connect/write takes. Holding it until processPacket
     // drains lets one slow destination monopolize every reader and stall
-    // unrelated XHTTP sessions. processPacket immediately reserves the body in
+    // unrelated HTTP sessions. processPacket immediately reserves the body in
     // the separately bounded global/session packet queues before it can await.
     releaseReader();
     releaseReader = null;
@@ -3894,7 +3994,7 @@ app.post([`${XHTTP_PATH}/:sessionId/:seq`, `${XHTTP_PATH}/:sessionId/:seq/`], as
     res.writeHead(200, XHTTP_RESPONSE_HEADERS);
     res.end();
   } catch (err) {
-    logTransportError('[XHTTP] POST failed:', err);
+    logTransportError('[HTTP] POST failed:', err);
     const status = err?.statusCode || (err?.message === 'request body too large' ? 413 : 500);
     if (status === 503) transportCounters.xhttp_packet_503 += 1;
     else if (status === 413) transportCounters.xhttp_packet_413 += 1;
@@ -3919,8 +4019,12 @@ app.post('/api/login', (req, res) => {
   }
 
   const { username, password } = req.body || {};
-  const hash = generateHash(password || '');
-  if (DB.admin && DB.admin.username === username && DB.admin.password_hash === hash) {
+  if (DB.admin && DB.admin.username === username && verifyPassword(password || '', DB.admin.password_hash)) {
+    // Auto-upgrade legacy SHA-256 hashes to scrypt after a successful login.
+    if (needsRehash(DB.admin.password_hash)) {
+      DB.admin.password_hash = hashPassword(password || '');
+      scheduleSaveDB(false);
+    }
     recordLoginSuccess(ip);
     const token = crypto.randomBytes(32).toString('hex');
     activeSessions.add(token);
@@ -3945,17 +4049,16 @@ app.post('/api/logout', requireAuth, (req, res) => {
 
 app.post('/api/admin/change-password', requireAuth, (req, res) => {
   const { current_password, new_password } = req.body || {};
-  const currentHash = generateHash(current_password || '');
   const nextPassword = String(new_password || '');
 
-  if (!DB.admin || DB.admin.password_hash !== currentHash) {
+  if (!DB.admin || !verifyPassword(current_password || '', DB.admin.password_hash)) {
     return res.status(400).json({ error: 'Current password is incorrect' });
   }
   if (nextPassword.length < 8) {
     return res.status(400).json({ error: 'New password must be at least 8 characters' });
   }
 
-  DB.admin.password_hash = generateHash(nextPassword);
+  DB.admin.password_hash = hashPassword(nextPassword);
   scheduleSaveDB(false);
   activeSessions.clear();
   res.clearCookie('admin_session');
@@ -4149,7 +4252,7 @@ app.post('/api/users', requireAuth, (req, res) => {
     expiry_time: expiryDays > 0 ? Date.now() + Math.floor(expiryDays * 24 * 60 * 60 * 1000) : 0,
     last_seen: 0,
     is_active: 1,
-    protocol: 'ws+xhttp',
+    protocol: 'ws+http',
     created_on: createdOn,
     created_at: new Date().toISOString()
   };
@@ -4207,7 +4310,7 @@ app.post('/api/users/:id/reset', requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
-// Return the server-generated link rather than rebuilding REALITY parameters
+// Return the server-generated link rather than rebuilding direct parameters
 // in the dashboard. A link is available only while the optional ingress is
 // ready; this endpoint never returns the private key.
 app.get('/api/users/:id/config/reality', requireAuth, (req, res) => {
@@ -4215,7 +4318,7 @@ app.get('/api/users/:id/config/reality', requireAuth, (req, res) => {
   const user = DB.users.find((u) => u.id === req.params.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
   const link = realityBridge.link(user);
-  if (!link) return res.status(503).json({ error: 'REALITY unavailable' });
+  if (!link) return res.status(503).json({ error: 'Direct channel unavailable' });
   return res.json({ link });
 });
 
@@ -4311,8 +4414,8 @@ app.get('/sub/:sub_id', (req, res) => {
 
   // Smart subscription routing:
   // - Human browsers get the visual subscription page with separate copy buttons.
-  // - VPN clients/subscription updaters get base64 WS and XHTTP configs plus
-  //   the optional REALITY link only while that listener is ready.
+  // - clients/subscription updaters get base64 WS and HTTP configs plus
+  //   the optional direct link only while that listener is ready.
   // - ?raw=1 always returns base64 subscription.
   // - ?html=1 always returns the visual page.
   const clientKeywords = [
@@ -4441,7 +4544,7 @@ app.get('/sub/:sub_id', (req, res) => {
         <div>
           <div class="brand-title">${PAGE_BRAND}</div>
           <h1>${remarkSafe}</h1>
-          <div class="chips"><span class="chip gold">XHTTP</span><span class="chip gold">WebSocket</span>${realityLink ? '<span class="chip gold">REALITY</span>' : ''}<span class="chip">UDP</span><span class="chip">MUX</span></div>
+          <div class="chips"><span class="chip gold">HTTP</span><span class="chip gold">WebSocket</span>${realityLink ? '<span class="chip gold">Direct</span>' : ''}<span class="chip">UDP</span><span class="chip">MUX</span></div>
         </div>
         <div class="status-box"><div id="statusPill" class="status-pill ${expired ? 'expired' : ''}">${statusText}</div></div>
       </div>
@@ -4455,18 +4558,18 @@ app.get('/sub/:sub_id', (req, res) => {
             <div class="stat"><div class="label">Upload</div><div class="value" id="uploadValue">${uplinkFormatted}</div></div>
             <div class="stat"><div class="label">Download</div><div class="value" id="downloadValue">${downlinkFormatted}</div></div>
           </div>
-          <div class="info"><div class="row"><span>Status</span><b id="statusBadge" class="badge ${expired ? 'expired' : 'active'}">${expired ? 'Expired' : 'Active'}</b></div><div class="row"><span>Protocol</span><b>VLESS over XHTTP + WS${realityLink ? ' + REALITY' : ''}</b></div><div class="row"><span>Expiration</span><b id="expiryValue">${expiryStr}</b></div><div class="row"><span>Last Seen</span><b id="lastSeenValue">${lastSeenStr}</b></div></div>
+          <div class="info"><div class="row"><span>Status</span><b id="statusBadge" class="badge ${expired ? 'expired' : 'active'}">${expired ? 'Expired' : 'Active'}</b></div><div class="row"><span>Protocol</span><b>HTTP + WebSocket${realityLink ? ' + Direct' : ''}</b></div><div class="row"><span>Expiration</span><b id="expiryValue">${expiryStr}</b></div><div class="row"><span>Last Seen</span><b id="lastSeenValue">${lastSeenStr}</b></div></div>
         </section>
         <section class="panel">
-          <div class="qr-tabs"><button class="qr-tab active" id="tab-xhttp" onclick="setQrTab('xhttp')">XHTTP</button><button class="qr-tab" id="tab-ws" onclick="setQrTab('ws')">WebSocket</button>${realityLink ? `<button class="qr-tab" id="tab-reality" onclick="setQrTab('reality')">REALITY</button>` : ''}<button class="qr-tab" id="tab-sub" onclick="setQrTab('sub')">Subscription</button></div>
-          <div class="qr-stage"><div class="transport-info" id="transportInfo">Transport: XHTTP · Path: ${XHTTP_PATH} · UDP/MUX supported</div><button class="btn primary" id="copyActiveBtn" onclick="copyActiveConfig()">Copy XHTTP Config</button><button class="btn dark" id="showQrBtn" onclick="showFullQr(ACTIVE_QR)">Show QR</button></div>
+          <div class="qr-tabs"><button class="qr-tab active" id="tab-xhttp" onclick="setQrTab('xhttp')">HTTP</button><button class="qr-tab" id="tab-ws" onclick="setQrTab('ws')">WebSocket</button>${realityLink ? `<button class="qr-tab" id="tab-reality" onclick="setQrTab('reality')">Direct</button>` : ''}<button class="qr-tab" id="tab-sub" onclick="setQrTab('sub')">Subscription</button></div>
+          <div class="qr-stage"><div class="transport-info" id="transportInfo">Transport: HTTP · Path: ${XHTTP_PATH} · UDP/MUX supported</div><button class="btn primary" id="copyActiveBtn" onclick="copyActiveConfig()">Copy HTTP Config</button><button class="btn dark" id="showQrBtn" onclick="showFullQr(ACTIVE_QR)">Show QR</button></div>
           <button class="btn primary" onclick="copyAll()">Copy All Configs</button>
-          <p class="guide">VPN clients receive the available configs automatically. Browser users see this page.</p>
+          <p class="guide">Client apps receive the available configs automatically. Browser users see this page.</p>
         </section>
       </div>
     </section>
   </main><div class="qr-full" id="qrFull" onclick="hideFullQr(event)"><div class="qr-full-card"><h2 id="qrFullTitle" style="margin-bottom:16px;color:#d4af37">QR Code</h2><div class="qr"><img id="qrFullImg" alt="Full QR"></div><button class="btn primary" onclick="downloadQr()">Download QR</button><button class="btn dark" onclick="document.getElementById('qrFull').style.display='none'">Close</button></div></div>
-  <script>var WS_PATH=${JSON.stringify(WS_PATH)};var XHTTP_PATH=${JSON.stringify(XHTTP_PATH)};var WS_LINK=${wsLinkJSON};var XHTTP_LINK=${xhttpLinkJSON};var REALITY_LINK=${realityLinkJSON};var ALL_LINKS=${allLinksJSON};var SUB_URL=${subUrlJSON};var QR_BASE='${qrBase}';var ACTIVE_QR='xhttp';function copyText(t){navigator.clipboard.writeText(t).then(function(){showToast('Copied')}).catch(function(){prompt('Copy:',t)})}function showToast(t){var e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(function(){e.remove()},2200)}function activePayload(){return ACTIVE_QR==='xhttp'?XHTTP_LINK:(ACTIVE_QR==='ws'?WS_LINK:(ACTIVE_QR==='reality'?REALITY_LINK:SUB_URL))}function copyActiveConfig(){copyText(activePayload())}function copyAll(){copyText(ALL_LINKS)}function setQrTab(t){ACTIVE_QR=t;['xhttp','ws','sub'].concat(REALITY_LINK?['reality']:[]).forEach(function(x){document.getElementById('tab-'+x).classList.toggle('active',x===t)});var label=t==='xhttp'?'XHTTP Config':(t==='ws'?'WebSocket Config':(t==='reality'?'REALITY Config':'Subscription URL'));document.getElementById('copyActiveBtn').textContent='Copy '+label;document.getElementById('transportInfo').textContent=t==='xhttp'?'Transport: XHTTP · Path: ${XHTTP_PATH} · UDP/MUX supported':(t==='ws'?'Transport: WebSocket · Path: ${WS_PATH} · UDP/MUX supported':(t==='reality'?'Transport: raw TCP + REALITY · no Vision':'Smart subscription URL · Includes available transports'))}function showFullQr(t){setQrTab(t);document.getElementById('qrFullTitle').textContent=(t==='xhttp'?'XHTTP':(t==='ws'?'WebSocket':(t==='reality'?'REALITY':'Subscription'))) + ' QR';document.getElementById('qrFullImg').src=QR_BASE+'/'+t+'?ts='+Date.now();document.getElementById('qrFull').style.display='flex'}function hideFullQr(e){if(e.target.id==='qrFull')e.currentTarget.style.display='none'}function downloadQr(){var src=(document.getElementById('qrFull').style.display==='flex'?document.getElementById('qrFullImg').src:(QR_BASE+'/'+ACTIVE_QR));var c=document.createElement('canvas');c.width=900;c.height=900;var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);var i=new Image();i.onload=function(){x.drawImage(i,40,40,820,820);var a=document.createElement('a');a.href=c.toDataURL('image/jpeg',0.92);a.download='qr-'+ACTIVE_QR+'.jpg';a.click()};i.src=src}function applySubSnapshot(d){if(!d)return;document.getElementById('usedValue').textContent=d.used_formatted;document.getElementById('remainingValue').textContent=d.remaining_formatted;document.getElementById('uploadValue').textContent=d.uplink_formatted;document.getElementById('downloadValue').textContent=d.downlink_formatted;document.getElementById('ringValue').textContent=d.percent_label||((d.percent||0)+'%');var deg=d.unlimited&&!d.is_danger?360:(Number(d.percent)||0)*3.6;if(d.is_danger)deg=360;var color=d.is_danger?'#ef4444':(d.unlimited?'#22c55e':'var(--gold)');document.getElementById('usageRing').style.background='conic-gradient('+color+' 0 '+deg+'deg, rgba(255,255,255,.09) '+deg+'deg 360deg)';var f=document.getElementById('trafficFill');f.style.width=d.progress_width+'%';f.className='fill '+(d.is_danger?'danger':(d.unlimited?'greenfill':''));var b=document.getElementById('statusBadge');b.textContent=d.status;b.className='badge '+d.status_class;var p=document.getElementById('statusPill');p.textContent=d.status;p.className='status-pill '+(d.status==='ACTIVE'?'':'expired');document.getElementById('expiryValue').textContent=d.expiry;document.getElementById('lastSeenValue').textContent=d.last_seen}try{var es=new EventSource(location.pathname.replace(/\\/$/,'')+'/events');es.addEventListener('snapshot',function(e){applySubSnapshot(JSON.parse(e.data))});es.addEventListener('deleted',function(){document.body.innerHTML='<div style="color:white;text-align:center;padding:40px">Subscription deleted</div>'})}catch(e){}</script></body></html>`);
+  <script>var WS_PATH=${JSON.stringify(WS_PATH)};var XHTTP_PATH=${JSON.stringify(XHTTP_PATH)};var WS_LINK=${wsLinkJSON};var XHTTP_LINK=${xhttpLinkJSON};var REALITY_LINK=${realityLinkJSON};var ALL_LINKS=${allLinksJSON};var SUB_URL=${subUrlJSON};var QR_BASE='${qrBase}';var ACTIVE_QR='xhttp';function copyText(t){navigator.clipboard.writeText(t).then(function(){showToast('Copied')}).catch(function(){prompt('Copy:',t)})}function showToast(t){var e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(function(){e.remove()},2200)}function activePayload(){return ACTIVE_QR==='xhttp'?XHTTP_LINK:(ACTIVE_QR==='ws'?WS_LINK:(ACTIVE_QR==='reality'?REALITY_LINK:SUB_URL))}function copyActiveConfig(){copyText(activePayload())}function copyAll(){copyText(ALL_LINKS)}function setQrTab(t){ACTIVE_QR=t;['xhttp','ws','sub'].concat(REALITY_LINK?['reality']:[]).forEach(function(x){document.getElementById('tab-'+x).classList.toggle('active',x===t)});var label=t==='xhttp'?'HTTP Config':(t==='ws'?'WebSocket Config':(t==='reality'?'Direct Config':'Subscription URL'));document.getElementById('copyActiveBtn').textContent='Copy '+label;document.getElementById('transportInfo').textContent=t==='xhttp'?'Transport: HTTP · Path: ${XHTTP_PATH} · UDP/MUX supported':(t==='ws'?'Transport: WebSocket · Path: ${WS_PATH} · UDP/MUX supported':(t==='reality'?'Transport: Direct TCP · no flow':'Smart subscription URL · Includes available transports'))}function showFullQr(t){setQrTab(t);document.getElementById('qrFullTitle').textContent=(t==='xhttp'?'HTTP':(t==='ws'?'WebSocket':(t==='reality'?'Direct':'Subscription'))) + ' QR';document.getElementById('qrFullImg').src=QR_BASE+'/'+t+'?ts='+Date.now();document.getElementById('qrFull').style.display='flex'}function hideFullQr(e){if(e.target.id==='qrFull')e.currentTarget.style.display='none'}function downloadQr(){var src=(document.getElementById('qrFull').style.display==='flex'?document.getElementById('qrFullImg').src:(QR_BASE+'/'+ACTIVE_QR));var c=document.createElement('canvas');c.width=900;c.height=900;var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);var i=new Image();i.onload=function(){x.drawImage(i,40,40,820,820);var a=document.createElement('a');a.href=c.toDataURL('image/jpeg',0.92);a.download='qr-'+ACTIVE_QR+'.jpg';a.click()};i.src=src}function applySubSnapshot(d){if(!d)return;document.getElementById('usedValue').textContent=d.used_formatted;document.getElementById('remainingValue').textContent=d.remaining_formatted;document.getElementById('uploadValue').textContent=d.uplink_formatted;document.getElementById('downloadValue').textContent=d.downlink_formatted;document.getElementById('ringValue').textContent=d.percent_label||((d.percent||0)+'%');var deg=d.unlimited&&!d.is_danger?360:(Number(d.percent)||0)*3.6;if(d.is_danger)deg=360;var color=d.is_danger?'#ef4444':(d.unlimited?'#22c55e':'var(--gold)');document.getElementById('usageRing').style.background='conic-gradient('+color+' 0 '+deg+'deg, rgba(255,255,255,.09) '+deg+'deg 360deg)';var f=document.getElementById('trafficFill');f.style.width=d.progress_width+'%';f.className='fill '+(d.is_danger?'danger':(d.unlimited?'greenfill':''));var b=document.getElementById('statusBadge');b.textContent=d.status;b.className='badge '+d.status_class;var p=document.getElementById('statusPill');p.textContent=d.status;p.className='status-pill '+(d.status==='ACTIVE'?'':'expired');document.getElementById('expiryValue').textContent=d.expiry;document.getElementById('lastSeenValue').textContent=d.last_seen}try{var es=new EventSource(location.pathname.replace(/\\/$/,'')+'/events');es.addEventListener('snapshot',function(e){applySubSnapshot(JSON.parse(e.data))});es.addEventListener('deleted',function(){document.body.innerHTML='<div style="color:white;text-align:center;padding:40px">Subscription deleted</div>'})}catch(e){}</script></body></html>`);
 });
 
 const STATIC_HTML_OPTIONS = { etag: false, lastModified: false };
@@ -4586,7 +4689,7 @@ wss.on('connection', (ws, req) => {
   // artificially marking dashboard traffic as active.
   try { req.socket.setKeepAlive(true, 30000); req.socket.setNoDelay(true); } catch (_) {}
   ws.isAlive = true;
-  ws._mahan = null;
+  ws._session = null;
 
   let remote = null;
   let udpSocket = null;
@@ -4848,12 +4951,12 @@ wss.on('connection', (ws, req) => {
       try {
         request = parseVlessRequest(initial, { allowUdp: true, allowMux: true });
       } catch (err) {
-        if (err.code === 'VLESS_INCOMPLETE' && initial.length < MAX_VLESS_HEADER_BYTES) {
+        if (err.code === 'REQUEST_INCOMPLETE' && initial.length < MAX_VLESS_HEADER_BYTES) {
           firstPacketBuffer = Buffer.from(initial);
           return;
         }
-        logTransportError('[VLESS] Bad request:', err);
-        closeAll(1008, 'bad vless request');
+        logTransportError('[NET] Bad request:', err);
+        closeAll(1008, 'bad client request');
         return;
       }
       firstPacketHandled = true;
@@ -4877,8 +4980,8 @@ wss.on('connection', (ws, req) => {
         ip: clientIp, clientKey, kind: 'ws', deviceMeta,
         isOpen: () => !closed && ws.readyState === ws.OPEN && !req.socket.destroyed
       });
-      ws._mahan = { userId: user.id, clientKey: unregisterConnection.clientKey || clientKey, connectionId: unregisterConnection.id, closeAll, createdAt: Date.now(), lastPongAt: Date.now(), missedPongs: 0, dashboardOffline: false };
-      if (LOG_SENSITIVE_DETAILS) log('[VLESS] Connect:', `${user.remark} -> ${request.host}:${request.port} ${describeBoosterProfile(boosterProfile)} device=${unregisterConnection.clientKey || clientKey}`);
+      ws._session = { userId: user.id, clientKey: unregisterConnection.clientKey || clientKey, connectionId: unregisterConnection.id, closeAll, createdAt: Date.now(), lastPongAt: Date.now(), missedPongs: 0, dashboardOffline: false };
+      if (LOG_SENSITIVE_DETAILS) log('[NET] Connect:', `${user.remark} -> ${request.host}:${request.port} ${describeBoosterProfile(boosterProfile)} device=${unregisterConnection.clientKey || clientKey}`);
 
       if (request.command === 0x03) {
         muxMode = true;
@@ -5225,7 +5328,7 @@ server.listen(PORT, '0.0.0.0', () => {
       ' | resolved = ' + String(PORT) + ' | host = 0.0.0.0');
   log('[INFO] Service listening on 0.0.0.0:' + String(PORT));
   if (LOG_SENSITIVE_DETAILS) {
-    log('[INFO] Transport paths:', WS_PATH, XHTTP_PATH);
+    log('[INFO] Paths:', WS_PATH, XHTTP_PATH);
   }
   if (realityBridge.requested) void realityBridge.start();
   log('[INFO] Storage:', storageMode(DB_PATH), '-', DB_PATH);

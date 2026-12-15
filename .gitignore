@@ -1,0 +1,8 @@
+node_modules/
+db.json
+*.log
+.release-secrets/
+release-output/
+.env
+.env.*
+!.env.example
