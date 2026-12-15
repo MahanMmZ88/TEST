@@ -1,15 +1,15 @@
 'use strict';
 
-// Optional, separately exposed REALITY ingress. This is not a way to hide a
-// proxy from the machine hosting it. Only the pinned Xray build tested with
-// this bridge is accepted. Existing HTTP/WS/XHTTP listeners remain independent.
+// Optional, separately exposed direct TCP ingress. This is not a way to hide
+// the service from the machine hosting it. Only the pinned sidecar build tested
+// with this bridge is accepted. Existing HTTP/WS listeners remain independent.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 
 const XRAY_VERSION = '26.3.27';
-// Extracted executable from the official Xray-linux-64.zip release whose
+// Extracted executable from the official sidecar-linux-64.zip release whose
 // archive SHA-256 is 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae.
 const XRAY_SHA256 = '8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed';
 const MIB = 1024 * 1024;
@@ -79,7 +79,7 @@ function readConfig(env, httpPort) {
   const privateKey = String(env.REALITY_PRIVATE_KEY || '');
   const publicKey = derivePublicKey(privateKey);
   const binary = String(env.XRAY_BIN || '/usr/local/bin/xray');
-  if (!binary.startsWith('/')) fail('xray_path_not_absolute');
+  if (!binary.startsWith('/')) fail('sidecar_path_not_absolute');
   const maxRaw = String(env.REALITY_MAX_CONNECTIONS || '256');
   if (!/^\d{1,4}$/.test(maxRaw) || Number(maxRaw) < 1 || Number(maxRaw) > 2048) fail('invalid_connection_cap');
   return {
@@ -108,13 +108,13 @@ function makeLink(config, user) {
 async function verifyBinary(binary) {
   if (process.platform !== 'linux' || process.arch !== 'x64') fail('unsupported_platform');
   try { await fs.promises.access(binary, fs.constants.R_OK | fs.constants.X_OK); }
-  catch (_) { fail('xray_binary_unavailable'); }
+  catch (_) { fail('sidecar_binary_unavailable'); }
   const hash = crypto.createHash('sha256');
   try {
     const input = fs.createReadStream(binary);
     for await (const chunk of input) hash.update(chunk);
-  } catch (_) { fail('xray_binary_unavailable'); }
-  if (hash.digest('hex') !== XRAY_SHA256) fail('xray_binary_mismatch');
+  } catch (_) { fail('sidecar_binary_unavailable'); }
+  if (hash.digest('hex') !== XRAY_SHA256) fail('sidecar_binary_mismatch');
 }
 
 function listen(server, port, host) {
@@ -141,7 +141,7 @@ function normalizedIp(value) {
 
 // Reject common non-public source ranges by default, including alternate
 // IPv6 spellings and IPv4-mapped IPv6. This cannot prove that a public source
-// is not a proxy; the operator must verify it.
+// is not anonymous; the operator must verify it.
 const nonPublicSources = new net.BlockList();
 for (const [address, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
@@ -202,7 +202,7 @@ class RealityBridge {
       if (this.stopping) return;
       this.config = config;
 
-      // Only Xray's fixed loopback outbound reaches this listener. The random,
+      // Only the sidecar's fixed loopback outbound reaches this listener. The random,
       // single-use token below additionally ties each accepted backend to an
       // actual ingress connection; loopback alone is not an authentication.
       this.backend = net.createServer({ pauseOnConnect: true }, (socket) => this.acceptBackend(socket));
@@ -215,7 +215,7 @@ class RealityBridge {
       if (this.stopping) return;
       const xrayConfig = {
         log: { loglevel: 'warning', access: 'none' },
-        // Xray's default is a five-minute idle timeout. Keep established quiet
+        // the sidecar's default is a five-minute idle timeout. Keep established quiet
         // flows for much longer, and bound its per-connection pipe buffer.
         policy: { levels: { 0: { connIdle: 31536000, bufferSize: 256 } } },
         inbounds: [{
@@ -232,7 +232,7 @@ class RealityBridge {
       };
       await this.startXray(config.binary, xrayConfig);
       if (this.stopping || this.status === 'failed') return;
-      // Xray's pages and sockets are included in cgroup accounting. Do not
+      // the sidecar's pages and sockets are included in cgroup accounting. Do not
       // open the new public port if starting it already pushed us into hard pressure.
       this.guard.tick(true);
       if (this.guard.isHard()) fail('insufficient_memory_headroom');
@@ -246,7 +246,7 @@ class RealityBridge {
       if (this.stopping || this.status === 'failed') return;
       this.status = 'ready';
       this.reason = null;
-      this.log('[REALITY] Optional raw TCP ingress ready. Verify client source IPs; the host can still observe the service.');
+      this.log('[TCP] Optional raw TCP ingress ready. Verify client source IPs; the host can still observe the service.');
     } catch (err) {
       if (!this.stopping) this.unavailable(err && err.code ? err.code : 'startup_failed');
     }
@@ -264,9 +264,9 @@ class RealityBridge {
         if (err) reject(err); else resolve();
       };
       // Do not pass unrelated application credentials to the child. Both
-      // names are set because Xray checks the dotted name before the normalized
-      // one. Freedom's Linux splice otherwise bypasses REALITY on the return
-      // path for this dokodemo configuration in the pinned Xray release.
+      // names are set because the sidecar checks the dotted name before the normalized
+      // one. Freedom's Linux splice otherwise bypasses direct channel on the return
+      // path for this dokodemo configuration in the pinned sidecar release.
       const child = spawn(binary, ['run', '-config', 'stdin:'], {
         env: { PATH: this.env.PATH || '/usr/bin:/bin', XRAY_BUF_SPLICE: 'disable', 'xray.buf.splice': 'disable' },
         stdio: ['pipe', 'pipe', 'pipe']
@@ -280,14 +280,14 @@ class RealityBridge {
       child.stderr.on('data', scan);
       child.stdin.on('error', () => {});
       child.once('error', () => {
-        finish(Object.assign(new Error('xray_start_failed'), { code: 'xray_start_failed' }));
-        if (!this.stopping) this.unavailable('xray_start_failed');
+        finish(Object.assign(new Error('sidecar_start_failed'), { code: 'sidecar_start_failed' }));
+        if (!this.stopping) this.unavailable('sidecar_start_failed');
       });
       child.once('exit', () => {
-        finish(Object.assign(new Error('xray_exited'), { code: 'xray_exited' }));
-        if (!this.stopping) this.unavailable('xray_exited');
+        finish(Object.assign(new Error('sidecar_exited'), { code: 'sidecar_exited' }));
+        if (!this.stopping) this.unavailable('sidecar_exited');
       });
-      timer = setTimeout(() => finish(Object.assign(new Error('xray_start_timeout'), { code: 'xray_start_timeout' })), STARTUP_TIMEOUT_MS);
+      timer = setTimeout(() => finish(Object.assign(new Error('sidecar_start_timeout'), { code: 'sidecar_start_timeout' })), STARTUP_TIMEOUT_MS);
       child.stdin.end(JSON.stringify(config));
     });
   }
@@ -313,7 +313,7 @@ class RealityBridge {
 
     // 48-bit, per-connection single-use cookie encoded in a PROXY IPv4/port
     // pair. It is not the user's IP. On return, only a matching live ingress
-    // receives a VLESS handler, which uses the saved actual socket peer IP.
+    // receives a client handler, which uses the saved actual socket peer IP.
     let token, ip, port;
     do {
       const random = crypto.randomBytes(6);
@@ -387,7 +387,7 @@ class RealityBridge {
     if (this.stopping || this.status === 'failed') return;
     this.status = 'failed';
     this.reason = String(reason || 'startup_failed');
-    this.log(`[REALITY] Unavailable (${this.reason}); existing WS/XHTTP remain independent.`);
+    this.log(`[TCP] Unavailable (${this.reason}); existing WS/HTTP remain independent.`);
     this.closeResources();
   }
 

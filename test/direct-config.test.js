@@ -48,7 +48,7 @@ test('REALITY requires explicit, valid and distinct configuration', () => {
     ['REALITY_SNI', 'bad.local', 'invalid_server_name'],
     ['REALITY_PRIVATE_KEY', 'bad', 'invalid_private_key'],
     ['REALITY_SHORT_ID', 'short', 'invalid_short_id'],
-    ['XRAY_BIN', 'xray', 'xray_path_not_absolute'],
+    ['XRAY_BIN', 'xray', 'sidecar_path_not_absolute'],
     ['REALITY_MAX_CONNECTIONS', '0', 'invalid_connection_cap'],
     ['REALITY_MAX_CONNECTIONS', '2049', 'invalid_connection_cap']
   ];

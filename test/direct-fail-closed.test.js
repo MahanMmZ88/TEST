@@ -119,13 +119,13 @@ test('optional REALITY configuration fails closed while original WS and subscrip
   t.after(() => target.close());
   const cases = [
     { name: 'source IP acknowledgement missing', overrides: { REALITY_ACK_DIRECT_SOURCE_IP: '' }, reason: 'source_ip_not_acknowledged' },
-    { name: 'sidecar missing', overrides: { XRAY_BIN: '/definitely-not-present-xray' }, reason: 'xray_binary_unavailable' },
-    { name: 'unverified sidecar', overrides: { XRAY_BIN: '/bin/true' }, reason: 'xray_binary_mismatch' },
+    { name: 'sidecar missing', overrides: { XRAY_BIN: '/definitely-not-present-xray' }, reason: 'sidecar_binary_unavailable' },
+    { name: 'unverified sidecar', overrides: { XRAY_BIN: '/bin/true' }, reason: 'sidecar_binary_mismatch' },
     { name: 'guard disabled', overrides: { MEMORY_GUARD: '0' }, reason: 'cgroup_memory_guard_required' },
     { name: 'small memory plan', limitMb: 128, overrides: {}, reason: 'memory_limit_below_256mib' }
   ];
   for (const item of cases) await t.test(item.name, async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-reality-fail-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-direct-fail-'));
     const db = path.join(dir, 'db.json');
     const snapshot = path.join(dir, 'memory.json');
     fs.writeFileSync(db, JSON.stringify({ users: [{ id: 'u', remark: 'u', uuid: UUID, sub_id: 'sub',

@@ -4,7 +4,7 @@
 // Requires openssl and XRAY_BIN=/absolute/path/to/xray (or xray on PATH).
 // This is a local simulation: TLS terminates at a loopback H2/H1+WS edge which
 // forwards to the real Node origin. DNS loopback overrides are test-only.
-// MEMORY_GUARD is disabled here; use cgroup-xhttp-stress.js for a real guard.
+// MEMORY_GUARD is disabled here; use cgroup-stream-stress.js for a real guard.
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -238,7 +238,7 @@ function makeEdge(originPort, key, cert, http1Only = false) {
 async function run() {
   const version = execFileSync(XRAY, ['version'], { encoding: 'utf8' }).split('\n')[0];
   console.log(JSON.stringify({ xray: version, simulated_memory_mb: MEMORY_MB, guard_enabled: false }));
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-xray-integration-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-sidecar-integration-'));
   let panel, edge, h1Edge, tcpTarget, udpTarget;
   const targetSockets = new Set();
   let panelLogs = '';

@@ -135,7 +135,7 @@ function exerciseMux(port, upstreamPort) {
 
 function openXhttpClient(port, upstreamPort, index) {
   return new Promise((resolve, reject) => {
-    const sid = `cgroup-xhttp-${index}`;
+    const sid = `cgroup-stream-${index}`;
     let settled = false;
     let getReq, postReq;
     const entry = { bytes: 0, closed: false, resume: () => {}, close: () => { getReq?.destroy(); postReq?.destroy(); } };

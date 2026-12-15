@@ -3,7 +3,7 @@
 // Optional privileged Linux-only stress test. Only the panel is placed in a
 // cold 128 MiB / zero-swap / 0.5 CPU cgroup; the traffic generator and target
 // stay outside it. Uses test-only DNS/loopback mocks. Never run in production.
-// Run: node test/cgroup-xhttp-stress.js (requires passwordless sudo).
+// Run: node test/cgroup-stream-stress.js (requires passwordless sudo).
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const group = `/sys/fs/cgroup/arena-xhttp-fair-${process.pid}`;
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-xhttp-cgroup-'));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-stream-cgroup-'));
 const uuid = '11111111111111111111111111111111';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sockets = new Set();
@@ -243,7 +243,7 @@ async function run() {
   const final = await health(port);
   const memoryEvents = groupStats('memory.events');
   const peak = groupNumber('memory.peak');
-  assert.equal(memoryEvents.oom_kill, 0, `OOM during XHTTP test: ${logs}`);
+  assert.equal(memoryEvents.oom_kill, 0, `OOM during stream test: ${logs}`);
   assert.ok(peak <= 128 * 1024 * 1024);
   console.log(JSON.stringify({
     cold_node: true, limit_mb: 128, swap_mb: 0, cpu_limit: 0.5,
@@ -270,5 +270,5 @@ async function cleanup() {
   fs.rmSync(temp, { recursive: true, force: true });
 }
 
-run().catch((err) => { console.error('XHTTP CGROUP TEST FAILED:', err.stack || err); console.error(logs); process.exitCode = 1; })
+run().catch((err) => { console.error('STREAM CGROUP TEST FAILED:', err.stack || err); console.error(logs); process.exitCode = 1; })
   .finally(cleanup);

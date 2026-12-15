@@ -78,7 +78,7 @@ function vlessHeader(host, port) {
 }
 
 async function launchPanel(t, memoryMb) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-xhttp-fairness-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-stream-fairness-'));
   const db = path.join(temp, 'db.json');
   fs.writeFileSync(db, JSON.stringify({ users: [{
     id: 'test-user', remark: 'test', uuid: UUID, sub_id: 'test-sub', is_active: 1, traffic_limit: 0, connection_limit: 0
