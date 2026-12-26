@@ -6,6 +6,7 @@
 // a way to guarantee that the application's purpose cannot be identified.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
@@ -29,10 +30,52 @@ function isWithin(parent, child) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-function readSourceFiles() {
+// server.js / package.json exist in git only as vault/*.enc (see
+// VAULT-README.md). Plaintext source root resolution:
+//   1. $PLAIN_SOURCE_DIR (e.g. a locally decrypted staging dir)
+//   2. repo root, when the owner decrypted there for local work
+//   3. a throwaway temp dir decrypted from vault/ right now
+//      (key via APP_BUILD_KEY secret/env or embedded shares)
+function resolvePlainRoot() {
+  if (process.env.PLAIN_SOURCE_DIR) {
+    return { dir: path.resolve(process.env.PLAIN_SOURCE_DIR), cleanup: null };
+  }
+  if (fs.existsSync(path.join(ROOT, 'server.js'))) {
+    return { dir: ROOT, cleanup: null };
+  }
+  const vault = require('./vault-crypto.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-plain-'));
+  const master = vault.resolveMasterKey({});
+  try {
+    for (const def of vault.FILES) {
+      const blob = fs.readFileSync(path.join(ROOT, 'vault', `${def.name}.enc`));
+      const { plaintext } = vault.decryptBuffer(master, blob);
+      try {
+        fs.writeFileSync(path.join(dir, def.name), plaintext, { mode: 0o600 });
+      } finally {
+        plaintext.fill(0);
+      }
+    }
+  } catch (err) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
+  } finally {
+    master.fill(0);
+  }
+  return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+function inputPath(name, plainRoot) {
+  if (name === 'server.js') return path.join(plainRoot, name);
+  const inPlain = path.join(plainRoot, name);
+  if (plainRoot !== ROOT && fs.existsSync(inPlain)) return inPlain;
+  return path.join(ROOT, name);
+}
+
+function readSourceFiles(plainRoot) {
   const files = [];
   for (const name of INPUT_FILES) {
-    const filename = path.join(ROOT, name);
+    const filename = inputPath(name, plainRoot);
     let contents = fs.readFileSync(filename);
     if (name.endsWith('.js')) {
       const check = spawnSync(process.execPath, ['--check', filename], { encoding: 'utf8' });
@@ -68,8 +111,8 @@ function loadOrCreateKey(keyFile) {
   return Buffer.from(value, 'hex');
 }
 
-function makeManifest() {
-  const original = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+function makeManifest(plainRoot) {
+  const original = JSON.parse(fs.readFileSync(inputPath('package.json', plainRoot), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
   if (!original.version || !original.dependencies || !lock.packages || !lock.packages['']) {
     throw new Error('unsupported package manifest or lockfile');
@@ -109,8 +152,17 @@ CMD ["node", "app.cjs"]
 `;
 
 function buildRelease() {
-  const files = readSourceFiles();
-  const { manifest, lock } = makeManifest();
+  const plain = resolvePlainRoot();
+  let files;
+  let manifestLock;
+  try {
+    files = readSourceFiles(plain.dir);
+    manifestLock = makeManifest(plain.dir);
+  } catch (err) {
+    if (plain.cleanup) plain.cleanup();
+    throw err;
+  }
+  const { manifest, lock } = manifestLock;
   const outputBase = path.resolve(process.env.RELEASE_OUTPUT_DIR || path.join(ROOT, 'release-output'));
   const keyFile = path.resolve(process.env.RELEASE_KEY_FILE || path.join(ROOT, '.release-secrets', 'package.key'));
   fs.mkdirSync(outputBase, { recursive: true, mode: 0o700 });
@@ -152,6 +204,7 @@ function buildRelease() {
     throw err;
   } finally {
     key.fill(0);
+    if (plain.cleanup) plain.cleanup();
   }
 }
 

@@ -18,12 +18,13 @@ const ROOT = path.resolve(__dirname, '..');
 const BUILDER = path.join(ROOT, 'scripts/build-protected-release.js');
 const MAGIC = Buffer.from('APPBUNDLE1');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-let temp, outputBase, keyFile, key, output;
+const DECRYPTOR = path.join(ROOT, 'scripts/decrypt-for-build.cjs');
+let temp, outputBase, keyFile, key, output, plainRoot = ROOT;
 
 function build(extra = {}) {
   return spawnSync(process.execPath, [BUILDER], {
     cwd: ROOT, encoding: 'utf8', timeout: 20000,
-    env: { ...process.env, RELEASE_OUTPUT_DIR: outputBase, RELEASE_KEY_FILE: keyFile, ...extra }
+    env: { ...process.env, RELEASE_OUTPUT_DIR: outputBase, RELEASE_KEY_FILE: keyFile, PLAIN_SOURCE_DIR: plainRoot, ...extra }
   });
 }
 
@@ -130,6 +131,17 @@ before(() => {
   temp = fs.mkdtempSync(path.join(os.tmpdir(), 'package-test-'));
   outputBase = path.join(temp, 'output');
   keyFile = path.join(temp, 'secrets', 'package.key');
+  // server.js / package.json are vault blobs in git (VAULT-README.md). When
+  // no local plaintext exists, decrypt them into a staging dir for the
+  // builder + expectations below. Local plaintext, when present (owner
+  // decrypted for editing), is used directly.
+  if (!fs.existsSync(path.join(ROOT, 'server.js'))) {
+    plainRoot = path.join(temp, 'plain');
+    const decrypted = spawnSync(process.execPath, [DECRYPTOR, '--out', plainRoot], {
+      cwd: ROOT, encoding: 'utf8', timeout: 20000
+    });
+    assert.equal(decrypted.status, 0, decrypted.stderr);
+  }
   const result = build();
   assert.equal(result.status, 0, result.stderr);
   const dirs = fs.readdirSync(outputBase);
@@ -155,7 +167,8 @@ test('export contains an authenticated encrypted payload, not source, database, 
     'server.js', 'scripts/memory-guard.js', 'scripts/reality-bridge.js', 'public/login.html', 'public/dashboard.html'
   ]);
   for (const file of archive.files) {
-    let expected = fs.readFileSync(path.join(ROOT, file.path), 'utf8');
+    const base = file.path === 'server.js' ? plainRoot : ROOT;
+    let expected = fs.readFileSync(path.join(base, file.path), 'utf8');
     if (file.path === 'server.js') {
       expected = expected.replace('const SEED_DB_PATH = path.join(__dirname, DB_FILE_NAME);',
         'const SEED_DB_PATH = path.join(process.env.RELEASE_APP_ROOT || __dirname, DB_FILE_NAME);');
