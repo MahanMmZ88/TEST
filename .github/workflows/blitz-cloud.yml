@@ -35,13 +35,6 @@ jobs:
       BLITZ_API: https://registry.blitz.cloud/api/actions
       BLITZ_AUDIENCE: blitz.cloud
       BLITZ_BUILD: ${{ inputs.build }}
-      # Vault build key (optional but recommended, secret-only mode):
-      # GitHub Settings > Secrets and variables > Actions > APP_BUILD_KEY
-      # (64 hex chars). Passed to the Docker build only as a BuildKit
-      # secret mount - never as a build-arg, never in a layer. When unset,
-      # the Dockerfile builder falls back to the embedded XOR shares
-      # (obfuscation only). See VAULT-README.md.
-      APP_BUILD_KEY: ${{ secrets.APP_BUILD_KEY }}
     steps:
       - name: Ask blitz.cloud what to build
         id: claim
@@ -111,20 +104,12 @@ jobs:
           while IFS= read -r arg; do args+=(--build-arg "$arg"); done \
             < <(jq -r '.buildArgs // {} | to_entries[] | "\(.key)=\(.value)"' "$c")
 
-          # Vault decryption key, only when the APP_BUILD_KEY secret exists.
-          # BuildKit env-secret: value travels over a file descriptor to the
-          # builder stage mount, not through build-args or image history.
-          secret_args=()
-          if [ -n "${APP_BUILD_KEY:-}" ]; then
-            secret_args=(--secret "id=app_build_key,env=APP_BUILD_KEY")
-          fi
-
           build() { # image, cache (or empty), context, dockerfile, metadata file, whether the cache exists
             local names="$1" from=()
             if [ -n "$2" ]; then names="$1,$2"; fi
             if [ -n "$2" ] && [ "$6" = true ]; then from=(--cache-from "type=registry,ref=$2"); fi
             docker buildx build --platform linux/amd64 --provenance=false --sbom=false --progress plain \
-              --file "$4" "${args[@]}" "${secret_args[@]}" "${from[@]}" --cache-to type=inline \
+              --file "$4" "${args[@]}" "${from[@]}" --cache-to type=inline \
               --output "type=image,\"name=$names\",push=true,compression=zstd,force-compression=false" \
               --metadata-file "$5" "$3"
           }
