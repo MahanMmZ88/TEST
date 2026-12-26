@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel</title>
+<meta http-equiv="refresh" content="0; url=/login">
+<script>
+  // Static-host shim: some hosts refuse to "run" a site without an
+  // index.html. This file contains no application logic; it only forwards
+  // visitors to the Node panel's login page on the same origin. If the
+  // Node panel runs on a different domain, replace '/login' below (all
+  // three occurrences) with its absolute URL, e.g. https://panel.example.com/login
+  // NOTE: the Node app itself serves / from login.html (express.static is
+  // configured with index:false), so this file never shadows the real panel.
+  location.replace('/login');
+</script>
+</head>
+<body>
+<p>Redirecting to the panel&hellip; <a href="/login">Continue</a></p>
+</body>
+</html>
