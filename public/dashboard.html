@@ -1225,7 +1225,8 @@
         var source = data.source === 'none' ? 'waiting for URL' :
             (data.source === 'KEEPALIVE_URL env' ? 'configured URL' : 'auto-detected URL');
         document.getElementById('keepaliveStatus').textContent =
-            (data.enabled ? 'Enabled' : 'Paused') + ' · ' + count + ' attempts · ' + source;
+            (data.enabled ? 'Enabled' : 'Paused') + ' · ' + count + ' attempts · ' + source +
+            (data.humanizer_mode ? ' · ' + data.humanizer_mode + ' humanizer' : '');
         var button = document.getElementById('keepaliveToggle');
         button.textContent = data.enabled ? 'Pause self-ping' : 'Resume self-ping';
         button.disabled = false;

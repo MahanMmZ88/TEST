@@ -84,7 +84,9 @@ function readConfig(env, httpPort) {
   if (!/^\d{1,4}$/.test(maxRaw) || Number(maxRaw) < 1 || Number(maxRaw) > 2048) fail('invalid_connection_cap');
   return {
     port, externalPort, externalHost, serverName, targetPort, privateKey, publicKey, shortId, binary,
-    allowPrivateSource: env.REALITY_ALLOW_PRIVATE_SOURCE === '1', maxConnections: Number(maxRaw)
+    allowPrivateSource: env.REALITY_ALLOW_PRIVATE_SOURCE === '1', maxConnections: Number(maxRaw),
+    transportHumanizer: parseTransportHumanizerMode(env.TRANSPORT_HUMANIZER),
+    transportSeed: String(env.TRANSPORT_HUMANIZER_SEED || '').trim()
   };
 }
 
@@ -159,6 +161,95 @@ function privateSource(value) {
   return !family || nonPublicSources.check(ip, family === 4 ? 'ipv4' : 'ipv6');
 }
 
+// ---- Transport humanizer (level 2): inner -> client downstream shaping ----
+// Same semantics as the server's downlink shaping (see server.js): TCP
+// chunks are re-sliced into varying sizes with small delays, preserving
+// byte order/content exactly. UDP is not handled by this bridge. The
+// upstream client -> inner direction is left as a plain pipe: those
+// bytes arrive at the pace the client sends them, and delaying them
+// would only add handshake/latency risk. Duplicated plan logic (rather
+// than a shared module) keeps the protected-release bundle, which packs
+// fixed file lists, free of new runtime file dependencies.
+function parseTransportHumanizerMode(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  return raw === 'off' || raw === 'light' || raw === 'full' ? raw : 'light';
+}
+
+function makeTransportRng(seed) {
+  if (!seed) return () => crypto.randomInt(0, 4294967296) / 4294967296;
+  let h = 2166136261;
+  for (const ch of seed) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  let state = (h >>> 0) || 1;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function transportRandInt(randFloat, min, max) {
+  return min + Math.floor(randFloat() * (max - min + 1));
+}
+
+function transportSliceSizes(total, mode, randFloat) {
+  if (mode === 'off' || total <= 1024) return [total];
+  const maxSlice = mode === 'full' ? transportRandInt(randFloat, 1024, 8192) : transportRandInt(randFloat, 4096, 16384);
+  const minSlice = mode === 'full' ? 512 : 1024;
+  const sizes = [];
+  let remaining = total;
+  while (remaining > maxSlice) {
+    let take = transportRandInt(randFloat, minSlice, maxSlice);
+    if (remaining - take < minSlice) take = remaining;
+    sizes.push(take);
+    remaining -= take;
+  }
+  if (remaining > 0) sizes.push(remaining);
+  return sizes;
+}
+
+function transportDelayMs(mode, randFloat) {
+  if (mode === 'light') return transportRandInt(randFloat, 0, 2);
+  return randFloat() < 0.75 ? transportRandInt(randFloat, 0, 6) : transportRandInt(randFloat, 6, 24);
+}
+
+function forwardShapedDownstream(src, dst, mode, randFloat) {
+  if (mode === 'off') { src.pipe(dst); return; }
+  try { src.setNoDelay(true); dst.setNoDelay(true); } catch (_) {}
+  src.on('data', (chunk) => {
+    src.pause();
+    const sizes = transportSliceSizes(chunk.length, mode, randFloat);
+    let offset = 0;
+    let index = 0;
+    const step = () => {
+      if (src.destroyed || dst.destroyed) return;
+      if (index >= sizes.length) {
+        if (!src.destroyed) src.resume();
+        return;
+      }
+      const size = sizes[index++];
+      const slice = chunk.subarray(offset, offset + size);
+      offset += size;
+      let ok;
+      try { ok = dst.write(slice); } catch (_) { return; }
+      const proceed = () => {
+        if (index < sizes.length) setTimeout(step, transportDelayMs(mode, randFloat));
+        else if (!src.destroyed) src.resume();
+      };
+      if (ok) proceed();
+      else dst.once('drain', proceed);
+    };
+    step();
+  });
+  src.on('end', () => {
+    try { if (!dst.destroyed && dst.writable !== false) dst.end(); } catch (_) {}
+  });
+}
+
 class RealityBridge {
   constructor({ env = process.env, httpPort, guard, memoryLimitMb, onTunnel, log }) {
     this.env = env;
@@ -167,6 +258,7 @@ class RealityBridge {
     this.memoryLimitMb = memoryLimitMb;
     this.onTunnel = onTunnel;
     this.log = log;
+    this.transportHumanizerMode = parseTransportHumanizerMode(env.TRANSPORT_HUMANIZER);
     this.requested = env.REALITY_ENABLED === '1';
     this.status = this.requested ? 'starting' : 'disabled';
     this.reason = null;
@@ -182,6 +274,7 @@ class RealityBridge {
 
   health() {
     return { enabled: this.requested, status: this.status, reason: this.reason,
+      transport_humanizer: this.config ? this.config.transportHumanizer : this.transportHumanizerMode,
       ingress_active: this.entries.size, ...this.metrics };
   }
 
@@ -340,9 +433,12 @@ class RealityBridge {
     inner.once('close', () => socket.destroy());
     inner.once('connect', () => {
       if (socket.destroyed || this.status !== 'ready') return socket.destroy();
+      try { inner.setNoDelay(true); } catch (_) {}
       inner.write(`PROXY TCP4 ${ip} 127.0.0.1 ${port} ${xrayPort}\r\n`);
       socket.pipe(inner);
-      inner.pipe(socket);
+      const mode = (this.config && this.config.transportHumanizer) || this.transportHumanizerMode;
+      const seed = (this.config && this.config.transportSeed) || '';
+      forwardShapedDownstream(inner, socket, mode, makeTransportRng(seed));
       socket.resume();
     });
   }
@@ -419,4 +515,7 @@ class RealityBridge {
   }
 }
 
-module.exports = { RealityBridge, readConfig, makeLink, privateSource, XRAY_VERSION, XRAY_SHA256 };
+module.exports = {
+  RealityBridge, readConfig, makeLink, privateSource, XRAY_VERSION, XRAY_SHA256,
+  parseTransportHumanizerMode, makeTransportRng, transportSliceSizes, transportDelayMs, forwardShapedDownstream
+};

@@ -269,7 +269,7 @@ test('self-ping pause is authenticated, aborts pending pings, and leaves active 
   const sink = await pingSink(t, { hang: true });
   const panel = await launchPanel(t, {
     KEEPALIVE_ENABLED: '1', KEEPALIVE_URL: `http://127.0.0.1:${sink.port}`,
-    KEEPALIVE_USER_AGENT: 'health-check/1.0', PUBLIC_HEALTH_MINIMAL: '1'
+    KEEPALIVE_USER_AGENT: 'health-check/1.0', KEEPALIVE_HUMANIZER: 'off', PUBLIC_HEALTH_MINIMAL: '1'
   });
   const cookie = await login(panel.port);
   assert.equal((await request(panel.port, 'POST', '/api/keepalive', { json: { enabled: false } })).status, 401);
@@ -337,7 +337,7 @@ test('invalid and overflowing keepalive intervals cannot become 1ms timers', asy
 test('invalid user agents fall back to the legacy header and HTTP errors are not counted as successes', async (t) => {
   const sink = await pingSink(t, { status: 503 });
   const panel = await launchPanel(t, { KEEPALIVE_ENABLED: '1', KEEPALIVE_URL: `http://127.0.0.1:${sink.port}`,
-    KEEPALIVE_USER_AGENT: 'bad\nheader' });
+    KEEPALIVE_HUMANIZER: 'off', KEEPALIVE_USER_AGENT: 'bad\nheader' });
   const cookie = await login(panel.port);
   await eventually(() => sink.hits.length >= 1, 'self-ping with invalid agent');
   assert.equal(sink.hits[0].userAgent, 'health-check/1.0');
