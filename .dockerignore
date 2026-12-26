@@ -1,10 +1,7 @@
 .git
 node_modules
-# Locally decrypted plaintext must never enter the build context.
-# server.js / package.json are produced inside the Docker builder stage
-# from vault/*.enc - see VAULT-README.md.
-server.js
-package.json
+# Locally materialized plaintext must never enter the build context.
+# Root server.js/package.json are auto-bootstrap STUBS and must be included.
 .vault-plain
 .decrypted
 .build-secrets

@@ -22,6 +22,21 @@
 //   54..62  plaintext length (u64 BE)
 //   62..94  SHA-256(plaintext)
 //   94..    ciphertext (gzip(plaintext))
+//
+// Key candidates ("auto" resolution, used by bootstrap/hooks):
+//   1. BuildKit secret file (default /run/secrets/app_build_key), if present
+//   2. Environment variable APP_BUILD_KEY, if set to valid 64-hex
+//   3. Built-in XOR shares (scripts/vault-embedded-key.cjs), if enabled
+// Decryption tries candidates in order until one authenticates the blob.
+// This makes every host work with zero configuration (candidate 3, the
+// shipped default) while still allowing a GitHub Actions secret or host
+// env var to take over. In secret-only mode candidate 3 is disabled by
+// generation (enabled:false), so only the real secret can decrypt.
+// Malformed (non-64-hex) secret/env values are skipped as candidates
+// rather than aborting the whole boot - a stale env var on some host
+// must not take the app down when a working embedded key exists.
+// NOTE: candidate 3 is obfuscation only - anyone who can run the app or
+// builder can recover the plaintext. See VAULT-README.md.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -159,30 +174,37 @@ function parseHexKey(value, label) {
   return Buffer.from(trimmed, 'hex');
 }
 
-// Key resolution precedence (fail closed, never falls back after a
-// provided-but-wrong key - authentication failure aborts the build):
-//   1. BuildKit secret file (default /run/secrets/app_build_key) if present
-//      and non-empty -> GitHub Actions Secret `APP_BUILD_KEY`.
-//   2. Environment variable APP_BUILD_KEY if non-empty.
-//   3. Built-in XOR shares (scripts/vault-embedded-key.cjs) if enabled.
-//      NOTE: path 3 is obfuscation only - anyone who can run the builder
-//      can recover the key. Use paths 1-2 (secret-only mode) for real
-//      confidentiality; see VAULT-README.md.
-function resolveMasterKey(options = {}) {
+function tryParseHexKey(value) {
+  const trimmed = String(value || '').trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) return null;
+  return Buffer.from(trimmed, 'hex');
+}
+
+// Ordered, de-duplicated key candidates for auto resolution. Malformed
+// secret-file/env values are skipped (see header comment). Callers own
+// the returned Buffers and should zero them when done.
+function masterKeyCandidates(options = {}) {
+  const candidates = [];
+  const seen = new Set();
+  const push = (name, key) => {
+    if (!key) return;
+    const id = key.toString('hex');
+    if (seen.has(id)) { key.fill(0); return; }
+    seen.add(id);
+    candidates.push({ name, key });
+  };
+
   const secretFile = options.secretFile || '/run/secrets/app_build_key';
   try {
     if (secretFile && fs.existsSync(secretFile)) {
-      const value = fs.readFileSync(secretFile, 'utf8').trim();
-      if (value) return parseHexKey(value, 'APP_BUILD_KEY secret');
+      push('secret-file', tryParseHexKey(fs.readFileSync(secretFile, 'utf8')));
     }
-  } catch (err) {
-    if (err && /^APP_BUILD_KEY secret/.test(err.message || '')) throw err;
-    throw new Error(`cannot read build key secret file: ${err.message}`);
+  } catch (_) {
+    // Unreadable secret file: skip it, other candidates may still work.
   }
 
   const envName = options.envName || 'APP_BUILD_KEY';
-  const envValue = String(process.env[envName] || '').trim();
-  if (envValue) return parseHexKey(envValue, envName);
+  push(`env:${envName}`, tryParseHexKey(process.env[envName] || ''));
 
   try {
     const embedded = require(path.join(__dirname, 'vault-embedded-key.cjs'));
@@ -193,19 +215,65 @@ function resolveMasterKey(options = {}) {
         if (share.length !== 32) throw new Error('invalid embedded key share');
         for (let i = 0; i < 32; i++) master[i] ^= share[i];
       }
-      return master;
+      push('embedded', master);
     }
   } catch (err) {
-    if (err && err.code !== 'MODULE_NOT_FOUND') throw err;
+    if (err && err.code !== 'MODULE_NOT_FOUND' && !/invalid embedded key share/.test(err.message || '')) {
+      // A broken embedded file should not mask a working secret candidate;
+      // broken shares simply produce no embedded candidate.
+    }
   }
-  throw new Error(
-    'APP_BUILD_KEY is required: set the GitHub Actions secret APP_BUILD_KEY ' +
-    '(64 hex chars) or provide it via the BuildKit secret mount. ' +
-    'Embedded key is disabled (secret-only mode). See VAULT-README.md.'
-  );
+  return candidates;
+}
+
+function zeroCandidates(candidates) {
+  for (const candidate of candidates || []) {
+    try { candidate.key.fill(0); } catch (_) {}
+  }
+}
+
+// Try each candidate key until one authenticates. Returns the winning
+// candidate name alongside the plaintext. Structural errors (bad magic,
+// truncated, oversized) throw immediately without trying more keys.
+function decryptBufferWithCandidates(candidates, blob) {
+  if (!candidates || candidates.length === 0) {
+    throw new Error(
+      'no vault key available: set APP_BUILD_KEY (64 hex chars) as a GitHub/host ' +
+      'secret, or enable the embedded key. See VAULT-README.md.'
+    );
+  }
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const { fileId, plaintext } = decryptBuffer(candidate.key, blob);
+      return { fileId, plaintext, keyName: candidate.name };
+    } catch (err) {
+      lastError = err;
+      if (!/authentication failed/.test(err.message || '')) throw err;
+    }
+  }
+  throw lastError || new Error('vault authentication failed');
+}
+
+// Strict single-key resolution (first auto candidate). Kept for callers
+// that need exactly one key (e.g. encrypt-sources self-tests). Auto
+// runtime paths should prefer decryptBufferWithCandidates.
+function resolveMasterKey(options = {}) {
+  const candidates = masterKeyCandidates(options);
+  if (candidates.length === 0) {
+    throw new Error(
+      'APP_BUILD_KEY is required: set the GitHub Actions secret APP_BUILD_KEY ' +
+      '(64 hex chars) or provide it via the BuildKit secret mount. ' +
+      'Embedded key is disabled (secret-only mode). See VAULT-README.md.'
+    );
+  }
+  const [first, ...rest] = candidates;
+  zeroCandidates(rest);
+  return first.key;
 }
 
 module.exports = {
   MAGIC, VERSION, HEADER_BYTES, FILES, MAX_PLAIN_BYTES,
-  encryptBuffer, decryptBuffer, resolveMasterKey, parseHexKey, sha256
+  encryptBuffer, decryptBuffer, decryptBufferWithCandidates,
+  masterKeyCandidates, zeroCandidates, resolveMasterKey, parseHexKey, sha256
 };
