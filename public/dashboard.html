@@ -553,9 +553,10 @@
             <div class="qr-box" id="qrBox"><img id="qrMainImg" alt="QR Code"></div>
             <pre id="qrJsonBox" hidden style="max-width:430px;max-height:300px;overflow:auto;background:#111;color:#ddd;padding:12px;border-radius:8px;font-size:11px;text-align:left;white-space:pre-wrap;margin:10px auto"></pre>
             <button class="action-btn copy" id="qrCopyBtn" style="justify-content:center;padding:12px 18px" onclick="copyQrLink(currentQrType)">Copy HTTP</button>
+            <button class="action-btn copy" id="qrCopySingBtn" style="justify-content:center;padding:12px 18px" onclick="copySingboxConfig()" hidden>Copy sing-box (WS)</button>
             <p id="qrRealityInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Direct TCP channel. Do not enable flow control.</p>
             <p id="qrSs2022Info" style="color:#aaa;font-size:12px;text-align:center" hidden>Shadowsocks 2022 AEAD-encrypted channel with a per-user key.</p>
-            <p id="qrSsTransportInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Shadowsocks 2022 encryption over this transport on the panel port. For Xray-core clients: paste as a custom outbound config.</p>
+            <p id="qrSsTransportInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Shadowsocks 2022 encryption over this transport on the panel port. Xray clients (v2rayNG/v2rayN/Streisand/NekoRay): import as Custom Config from clipboard. sing-box clients (Hiddify/NekoBox): use the sing-box copy on the SS·WS tab.</p>
         </div>
         <div class="modal-actions">
             <button class="btn-cancel" onclick="closeQrModal()">Close</button>
@@ -634,6 +635,7 @@
     var currentSs2022Link = '';
     var currentSsWsConfig = '';
     var currentSsXhttpConfig = '';
+    var currentSsSingbox = '';
     var qrRequestGeneration = 0;
     var activityLog = [];
     var currentClientFilter = 'all';
@@ -1376,8 +1378,11 @@
             if (!res.ok) return;
             var data = await res.json();
             if (generation !== qrRequestGeneration || currentQrUserId !== id) return;
-            if (data.ws) { currentSsWsConfig = JSON.stringify(data.ws, null, 2); document.getElementById('qrTabSsws').hidden = false; }
-            if (data.xhttp) { currentSsXhttpConfig = JSON.stringify(data.xhttp, null, 2); document.getElementById('qrTabSsxhttp').hidden = false; }
+            if (data.wsConfig) { currentSsWsConfig = JSON.stringify(data.wsConfig, null, 2); document.getElementById('qrTabSsws').hidden = false; }
+            else if (data.ws) { currentSsWsConfig = JSON.stringify(data.ws, null, 2); document.getElementById('qrTabSsws').hidden = false; }
+            if (data.xhttpConfig) { currentSsXhttpConfig = JSON.stringify(data.xhttpConfig, null, 2); document.getElementById('qrTabSsxhttp').hidden = false; }
+            else if (data.xhttp) { currentSsXhttpConfig = JSON.stringify(data.xhttp, null, 2); document.getElementById('qrTabSsxhttp').hidden = false; }
+            if (data.wsSingbox) currentSsSingbox = JSON.stringify(data.wsSingbox, null, 2);
         } catch (e) { /* SS-over-transport tabs stay hidden if unavailable. */ }
     }
 
@@ -1402,6 +1407,7 @@
         currentSs2022Link = '';
         currentSsWsConfig = '';
         currentSsXhttpConfig = '';
+        currentSsSingbox = '';
         document.getElementById('qrTabReality').hidden = true;
         document.getElementById('qrTabSs2022').hidden = true;
         document.getElementById('qrTabSsws').hidden = true;
@@ -1434,6 +1440,7 @@
         document.getElementById('qrSs2022Info').hidden = type !== 'ss2022';
         var isSsTransport = type === 'ssws' || type === 'ssxhttp';
         document.getElementById('qrSsTransportInfo').hidden = !isSsTransport;
+        document.getElementById('qrCopySingBtn').hidden = !(type === 'ssws' && currentSsSingbox);
         document.getElementById('qrBox').style.display = isSsTransport ? 'none' : '';
         var box = document.getElementById('qrJsonBox');
         box.hidden = !isSsTransport;
@@ -1447,11 +1454,16 @@
         currentSs2022Link = '';
         currentSsWsConfig = '';
         currentSsXhttpConfig = '';
+        currentSsSingbox = '';
         document.getElementById('qrTabReality').hidden = true;
         document.getElementById('qrTabSs2022').hidden = true;
         var m = document.getElementById('qrModal');
         m.classList.remove('show');
         setTimeout(function() { m.style.display = 'none'; }, 300);
+    }
+
+    function copySingboxConfig() {
+        if (currentSsSingbox) copyLink(currentSsSingbox);
     }
 
     function copyQrLink(type) {
