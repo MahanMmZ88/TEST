@@ -37,7 +37,7 @@ function getHealth(port) {
   });
 }
 
-async function bootVia(t, entry) {
+async function bootVia(t, entry, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-entrypoint-test-'));
   const dbPath = path.join(dir, 'db.json');
   const passwordHash = crypto.createHash('sha256').update('fixtureMAHAN_PANEL_NODE_WS_SALT_v2').digest('hex');
@@ -45,13 +45,16 @@ async function bootVia(t, entry) {
     { id: 'fixture-user', remark: 'fixture', uuid: '11111111111111111111111111111111', sub_id: 'fixture-sub', is_active: 1,
       traffic_limit: 0, connection_limit: 0 }
   ] }));
-  const port = await freePort();
+  const port = options.expectPort || await freePort();
+  const env = {
+    ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
+    REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', SS2022_ENABLED: '0',
+    ...(options.extraEnv || {})
+  };
+  if (options.dropPort) delete env.PORT;
   const child = spawn(process.execPath, [path.join(ROOT, entry)], {
     cwd: ROOT,
-    env: {
-      ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', SS2022_ENABLED: '0'
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let logs = '';
@@ -84,4 +87,15 @@ test('boots via node index.js (host-default entrypoint)', { timeout: 30000 }, as
 test('boots via node server.js (package.json entrypoint)', { timeout: 30000 }, async (t) => {
   const { port } = await bootVia(t, 'server.js');
   assert.equal(await getHealth(port), 200);
+});
+
+test('boots on SERVER_PORT when PORT is unset (Pterodactyl/Wispbyte)', { timeout: 30000 }, async (t) => {
+  const serverPort = await freePort();
+  const { port } = await bootVia(t, 'server.js', {
+    dropPort: true,
+    expectPort: serverPort,
+    extraEnv: { SERVER_PORT: String(serverPort) }
+  });
+  assert.equal(port, serverPort);
+  assert.equal(await getHealth(serverPort), 200);
 });
