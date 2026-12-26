@@ -62,6 +62,16 @@ scripts/vault-embedded-key.cjs  ← اشتراک‌های XOR کلید (حالت
 
 `KEEPALIVE_HUMANIZER_SEED` و `TRANSPORT_HUMANIZER_SEED` فقط برای تست/دیباگ‌اند (تصادفی‌بودن قطعی) و در پروداکشن نباید ست شوند. تست‌ها: `test/keepalive-humanizer.test.js` و `test/transport-humanizer.test.js`.
 
+## سطح ۳ — رمزنگاری خود ترافیک
+
+سه مسیر رمزنگاری کنار هم وجود دارد و وضعیتشان در داشبورد و `/api/keepalive` مشخص است (`traffic_encrypted`, `tls_terminated`, `tls_seen`, `ss2022_ready`, `ss2022_port`)؛ اگر هیچ‌کدام فعال نباشد داشبورد هشدار می‌دهد:
+
+- **REALITY** (بریج Xray): رمزنگاری کامل TLS 1.3 با استتار به‌صورت ترافیک واقعی یک سایت. اگر `REALITY_PRIVATE_KEY` یا `REALITY_SHORT_ID` در env نباشند، هنگام استارتاب به‌صورت خودکار تولید می‌شوند (لینک‌ها از کانفیگ زنده ساخته می‌شوند و پس از ری‌استارت از سابسکریپشن/داشبورد تازه دریافت می‌شوند)؛ مقادیر صریحِ نامعتبر همچنان fail-closed رد می‌شوند. flow ‏Vision عمداً فعال نیست: در این معماری خاتمه VLESS، احراز هویت و سهمیه در Node می‌ماند و Vision نیازمند خاتمه VLESS در سمت Xray است که آن مدل را دور می‌زند.
+- **Shadowsocks 2022** (`2022-blake3-aes-256-gcm`): ‏inbound مستقل با AEAD واقعی (‏BLAKE3 derive_key + AES-256-GCM)، محافظت اجباری replay (استخر salt شصت‌ثانیه‌ای، بررسی timestamp با تلرانس ۳۰ ثانیه، و sliding window شصت‌وبیتی برای UDP)، و PSK جدا برای هر کاربر که از مسترکیِ خودکار و ذخیره‌شده در `db.json` مشتق می‌شود — بدون هیچ اقدام اپراتور. پیش‌فرض روی پورت 8388 روشن است (`SS2022_PORT`، با `SS2022_ENABLED=0` خاموش می‌شود) و خطای bind فقط همین inbound را غیرفعال می‌کند. لینک هر کاربر از `GET /api/users/:id/config/ss2022`، تب QR در داشبورد و خط `ss://` در سابسکریپشن در دسترس است.
+- **TLS داخلی پنل** (`TLS_CERT_PATH` + `TLS_KEY_PATH`): اگر فایل‌های PEM موجود باشند پنل خودش HTTPS سرو می‌کند (شامل آپگرید WS/XHTTP)؛ در غیر این صورت خاتمه TLS روی هاست از روی `x-forwarded-proto` تشخیص داده شده و HSTS فقط روی پاسخ‌های HTTPS ست می‌شود.
+
+تست‌ها: `test/traffic-encryption.test.js`.
+
 ## حالت قوی‌تر (اختیاری) — Secret-only
 
 ```bash

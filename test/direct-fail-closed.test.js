@@ -151,7 +151,9 @@ test('optional REALITY configuration fails closed while original WS and subscrip
       assert.ok(!config.body.toString().includes(privateKey));
       const raw = await request(port, '/sub/sub?raw=1');
       const links = Buffer.from(raw.body.toString(), 'base64').toString().split('\n');
-      assert.deepEqual(links.map((link) => new URL(link).searchParams.get('type')), ['ws', 'xhttp']);
+      const linkTypes = links.map((link) => new URL(link).searchParams.get('type'));
+      assert.deepEqual(linkTypes.slice(0, 2), ['ws', 'xhttp']);
+      assert.equal(linkTypes.includes('tcp'), false); // failed REALITY must not leak a direct link
       await wsEcho(port, target.address().port);
       assert.ok(!panel.logs().includes(privateKey));
     } finally {
