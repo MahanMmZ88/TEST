@@ -1,19 +1,16 @@
 'use strict';
 
-// Optional, separately exposed direct TCP ingress. This is not a way to hide
-// the service from the machine hosting it. Only the pinned sidecar build tested
-// with this bridge is accepted. Existing HTTP/WS listeners remain independent.
+// Optional direct TCP ingress listener backed by a pinned sidecar binary.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 
-const XRAY_VERSION = '26.3.27';
-// Extracted executable from the official sidecar-linux-64.zip release whose
-// archive SHA-256 is 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae.
-const XRAY_SHA256 = '8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed';
+const BIN_VERSION = '26.3.27';
+// Pinned binary build (archive SHA-256 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae).
+const BIN_SHA256 = '8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed';
 const MIB = 1024 * 1024;
-const PROXY_HEADER_MAX = 107;
+const HEADER_CAP = 107;
 const HANDSHAKE_TIMEOUT_MS = 30000;
 const STARTUP_TIMEOUT_MS = 10000;
 
@@ -75,37 +72,37 @@ function generatePrivateKey() {
 function readConfig(env, httpPort) {
   // This acknowledgement is required because TCP proxies can replace the
   // client address. PROXY protocol inside this bridge cannot restore it.
-  if (env.REALITY_ACK_DIRECT_SOURCE_IP !== '1') fail('source_ip_not_acknowledged');
-  const port = portValue(env.REALITY_PORT, 'invalid_listen_port');
+  if (env.STREAM_ACK_DIRECT_SOURCE_IP !== '1') fail('source_ip_not_acknowledged');
+  const port = portValue(env.STREAM_PORT, 'invalid_listen_port');
   if (port === httpPort) fail('port_conflicts_with_http');
-  const externalPort = portValue(env.REALITY_PUBLIC_PORT, 'invalid_public_port');
-  const allowLocalTarget = env.REALITY_ALLOW_LOCAL_TARGET === '1';
-  const serverName = hostname(env.REALITY_SNI, allowLocalTarget);
-  const externalHost = publicHost(env.REALITY_PUBLIC_HOST, env.REALITY_ALLOW_PRIVATE_SOURCE === '1');
+  const externalPort = portValue(env.STREAM_PUBLIC_PORT, 'invalid_public_port');
+  const allowLocalTarget = env.STREAM_ALLOW_LOCAL_TARGET === '1';
+  const serverName = hostname(env.STREAM_SNI, allowLocalTarget);
+  const externalHost = publicHost(env.STREAM_PUBLIC_HOST, env.STREAM_ALLOW_PRIVATE_SOURCE === '1');
   if (!serverName) fail('invalid_server_name');
   if (!externalHost) fail('invalid_public_host');
-  const targetPort = env.REALITY_TARGET_PORT ? portValue(env.REALITY_TARGET_PORT, 'invalid_target_port') : 443;
-  const shortIdRaw = String(env.REALITY_SHORT_ID || '').toLowerCase();
+  const targetPort = env.STREAM_TARGET_PORT ? portValue(env.STREAM_TARGET_PORT, 'invalid_target_port') : 443;
+  const shortIdRaw = String(env.STREAM_SHORT_ID || '').toLowerCase();
   let shortId = shortIdRaw;
   let shortIdAuto = false;
   if (!shortIdRaw) {
     shortId = crypto.randomBytes(8).toString('hex');
     shortIdAuto = true;
   } else if (!/^[0-9a-f]{16}$/.test(shortIdRaw)) fail('invalid_short_id');
-  let privateKey = String(env.REALITY_PRIVATE_KEY || '');
+  let privateKey = String(env.STREAM_PRIVATE_KEY || '');
   let privateKeyAuto = false;
   if (!privateKey) {
     privateKey = generatePrivateKey();
     privateKeyAuto = true;
   }
   const publicKey = derivePublicKey(privateKey);
-  const binary = String(env.XRAY_BIN || '/usr/local/bin/xray');
+  const binary = String(env.STREAM_BIN || '/usr/local/bin/xray');
   if (!binary.startsWith('/')) fail('sidecar_path_not_absolute');
-  const maxRaw = String(env.REALITY_MAX_CONNECTIONS || '256');
+  const maxRaw = String(env.STREAM_MAX_CONNECTIONS || '256');
   if (!/^\d{1,4}$/.test(maxRaw) || Number(maxRaw) < 1 || Number(maxRaw) > 2048) fail('invalid_connection_cap');
   return {
     port, externalPort, externalHost, serverName, targetPort, privateKey, publicKey, shortId, binary,
-    allowPrivateSource: env.REALITY_ALLOW_PRIVATE_SOURCE === '1', maxConnections: Number(maxRaw),
+    allowPrivateSource: env.STREAM_ALLOW_PRIVATE_SOURCE === '1', maxConnections: Number(maxRaw),
     shortIdAuto, privateKeyAuto,
     transportHumanizer: parseTransportHumanizerMode(env.TRANSPORT_HUMANIZER),
     transportSeed: String(env.TRANSPORT_HUMANIZER_SEED || '').trim()
@@ -126,7 +123,7 @@ function makeLink(config, user) {
     encryption: 'none', security: 'reality', type: 'tcp', sni: config.serverName,
     fp: 'chrome', pbk: config.publicKey, sid: config.shortId, spx: '/'
   });
-  return `vless://${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'user') + '-REALITY')}`;
+  return `vless://${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'user'))}`;
 }
 
 async function verifyBinary(binary) {
@@ -138,7 +135,7 @@ async function verifyBinary(binary) {
     const input = fs.createReadStream(binary);
     for await (const chunk of input) hash.update(chunk);
   } catch (_) { fail('sidecar_binary_unavailable'); }
-  if (hash.digest('hex') !== XRAY_SHA256) fail('sidecar_binary_mismatch');
+  if (hash.digest('hex') !== BIN_SHA256) fail('sidecar_binary_mismatch');
 }
 
 function listen(server, port, host) {
@@ -272,7 +269,7 @@ function forwardShapedDownstream(src, dst, mode, randFloat) {
   });
 }
 
-class RealityBridge {
+class Channel {
   constructor({ env = process.env, httpPort, guard, memoryLimitMb, onTunnel, log }) {
     this.env = env;
     this.httpPort = httpPort;
@@ -281,7 +278,7 @@ class RealityBridge {
     this.onTunnel = onTunnel;
     this.log = log;
     this.transportHumanizerMode = parseTransportHumanizerMode(env.TRANSPORT_HUMANIZER);
-    this.requested = env.REALITY_ENABLED === '1';
+    this.requested = env.STREAM_ENABLED === '1';
     this.status = this.requested ? 'starting' : 'disabled';
     this.reason = null;
     this.config = null;
@@ -328,15 +325,15 @@ class RealityBridge {
       this.backend.on('error', () => this.unavailable('backend_listener_failed'));
       if (this.stopping) return;
       const bridgePort = this.backend.address().port;
-      const xrayPort = await availableLoopbackPort();
+      const sidecarPort = await availableLoopbackPort();
       if (this.stopping) return;
-      const xrayConfig = {
+      const sidecarConfig = {
         log: { loglevel: 'warning', access: 'none' },
         // the sidecar's default is a five-minute idle timeout. Keep established quiet
         // flows for much longer, and bound its per-connection pipe buffer.
         policy: { levels: { 0: { connIdle: 31536000, bufferSize: 256 } } },
         inbounds: [{
-          listen: '127.0.0.1', port: xrayPort, protocol: 'dokodemo-door',
+          listen: '127.0.0.1', port: sidecarPort, protocol: 'dokodemo-door',
           settings: { address: '127.0.0.1', port: bridgePort, network: 'tcp' },
           streamSettings: {
             network: 'raw', security: 'reality',
@@ -347,13 +344,13 @@ class RealityBridge {
         }],
         outbounds: [{ protocol: 'freedom', settings: { proxyProtocol: 1 } }]
       };
-      await this.startXray(config.binary, xrayConfig);
+      await this.startSidecar(config.binary, sidecarConfig);
       if (this.stopping || this.status === 'failed') return;
       // the sidecar's pages and sockets are included in cgroup accounting. Do not
       // open the new public port if starting it already pushed us into hard pressure.
       this.guard.tick(true);
       if (this.guard.isHard()) fail('insufficient_memory_headroom');
-      this.front = net.createServer({ pauseOnConnect: true }, (socket) => this.acceptFront(socket, xrayPort));
+      this.front = net.createServer({ pauseOnConnect: true }, (socket) => this.acceptFront(socket, sidecarPort));
       this.front.maxConnections = config.maxConnections;
       // Node drops sockets at maxConnections before acceptFront is called.
       this.front.on('drop', () => { this.metrics.rejected_capacity += 1; });
@@ -369,7 +366,7 @@ class RealityBridge {
     }
   }
 
-  startXray(binary, config) {
+  startSidecar(binary, config) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let output = '';
@@ -391,7 +388,7 @@ class RealityBridge {
       this.child = child;
       const scan = (chunk) => {
         output = (output + chunk.toString('utf8')).slice(-4096);
-        if (output.includes(`core: Xray ${XRAY_VERSION} started`)) finish();
+        if (output.includes(`core: Xray ${BIN_VERSION} started`)) finish();
       };
       child.stdout.on('data', scan);
       child.stderr.on('data', scan);
@@ -409,7 +406,7 @@ class RealityBridge {
     });
   }
 
-  acceptFront(socket, xrayPort) {
+  acceptFront(socket, sidecarPort) {
     socket.on('error', () => {});
     const config = this.config;
     if (this.status !== 'ready' || !config) return socket.destroy();
@@ -444,7 +441,7 @@ class RealityBridge {
     this.metrics.accepted += 1;
     entry.timer = setTimeout(() => { if (!entry.claimed) socket.destroy(); }, HANDSHAKE_TIMEOUT_MS);
     entry.timer.unref?.();
-    const inner = net.createConnection({ host: '127.0.0.1', port: xrayPort });
+    const inner = net.createConnection({ host: '127.0.0.1', port: sidecarPort });
     entry.inner = inner;
     const cleanup = () => {
       clearTimeout(entry.timer);
@@ -458,7 +455,7 @@ class RealityBridge {
     inner.once('connect', () => {
       if (socket.destroyed || this.status !== 'ready') return socket.destroy();
       try { inner.setNoDelay(true); } catch (_) {}
-      inner.write(`PROXY TCP4 ${ip} 127.0.0.1 ${port} ${xrayPort}\r\n`);
+      inner.write(`PROXY TCP4 ${ip} 127.0.0.1 ${port} ${sidecarPort}\r\n`);
       socket.pipe(inner);
       const mode = (this.config && this.config.transportHumanizer) || this.transportHumanizerMode;
       const seed = (this.config && this.config.transportSeed) || '';
@@ -479,11 +476,11 @@ class RealityBridge {
       const data = header.length ? Buffer.concat([header, chunk]) : chunk;
       const end = data.indexOf('\r\n');
       if (end < 0) {
-        if (data.length > PROXY_HEADER_MAX) return reject();
+        if (data.length > HEADER_CAP) return reject();
         header = Buffer.from(data);
         return;
       }
-      if (end + 2 > PROXY_HEADER_MAX) return reject();
+      if (end + 2 > HEADER_CAP) return reject();
       const line = data.subarray(0, end).toString('latin1');
       const match = /^PROXY TCP4 (\d{1,3}(?:\.\d{1,3}){3}) 127\.0\.0\.1 (\d{1,5}) (\d{1,5})$/.exec(line);
       const backendAddress = this.backend && this.backend.address();
@@ -540,6 +537,6 @@ class RealityBridge {
 }
 
 module.exports = {
-  RealityBridge, readConfig, makeLink, privateSource, XRAY_VERSION, XRAY_SHA256,
+  Channel, readConfig, makeLink, privateSource, BIN_VERSION, BIN_SHA256,
   parseTransportHumanizerMode, makeTransportRng, transportSliceSizes, transportDelayMs, forwardShapedDownstream
 };

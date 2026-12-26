@@ -48,7 +48,7 @@ async function bootVia(t, entry, options = {}) {
   const port = options.expectPort || await freePort();
   const env = {
     ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-    REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', SS2022_ENABLED: '0',
+    STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', ENC_ENABLED: '0',
     ...(options.extraEnv || {})
   };
   if (options.dropPort) delete env.PORT;

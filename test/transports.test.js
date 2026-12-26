@@ -230,7 +230,7 @@ function collectHttp(res, expectedBytes, pauseMs = 0) {
 function downlink(sessionId) {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.get({ host: '127.0.0.1', port: panel.port, path: `/xhttp/${sessionId}` }, resolve);
+    req = http.get({ host: '127.0.0.1', port: panel.port, path: `/sync/${sessionId}` }, resolve);
     req.on('error', reject);
   });
   // Some assertions can fail before the response is awaited; avoid a late
@@ -317,7 +317,7 @@ test('transport integration', async (suite) => {
     const sid = 'game-download-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const post = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, vlessHeader(port, 'game.test')), 10000, 'XHTTP init');
+    const post = await timeout(request('POST', panel.port, `/sync/${sid}/0`, vlessHeader(port, 'game.test')), 10000, 'XHTTP init');
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 10000, 'XHTTP response');
     assert.equal(res.statusCode, 200);
@@ -332,7 +332,7 @@ test('transport integration', async (suite) => {
     const sid = 'finished-download-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    assert.equal((await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, vlessHeader(port, 'cdn.test')), 10000, 'XHTTP init')).status, 200);
+    assert.equal((await timeout(request('POST', panel.port, `/sync/${sid}/0`, vlessHeader(port, 'cdn.test')), 10000, 'XHTTP init')).status, 200);
     const res = await timeout(get.response, 10000, 'XHTTP response');
     t.after(() => res.destroy());
     assert.deepEqual(await timeout(collectHttp(res, data.length, 500), 15000, 'completed XHTTP download'),
@@ -369,7 +369,7 @@ test('transport integration', async (suite) => {
     const sid = 'udp-echo-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const post = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`,
+    const post = await timeout(request('POST', panel.port, `/sync/${sid}/0`,
       Buffer.concat([vlessHeader(port, '198.18.0.9', 2), udpFrame(payload)])), 10000, 'XHTTP UDP init');
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 10000, 'XHTTP UDP response');
@@ -389,7 +389,7 @@ test('transport integration', async (suite) => {
 
   await suite.test('oversized XHTTP packet-up receives 413 without stopping the server', async () => {
     const tooLarge = Buffer.alloc(1024 * 1024 + 1, 0x61);
-    const response = await timeout(request('POST', panel.port, '/xhttp/oversized/0', tooLarge), 10000, 'oversized POST');
+    const response = await timeout(request('POST', panel.port, '/sync/oversized/0', tooLarge), 10000, 'oversized POST');
     assert.equal(response.status, 413);
     assert.equal((await request('GET', panel.port, '/health')).status, 200);
   });
@@ -402,9 +402,9 @@ test('transport integration', async (suite) => {
     const sid = 'ordered-packets-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    assert.equal((await timeout(request('POST', panel.port, `/xhttp/${sid}/1`, b), 10000, 'post seq1')).status, 200);
-    const p0 = request('POST', panel.port, `/xhttp/${sid}/0`, Buffer.concat([vlessHeader(port), a]));
-    const p2 = request('POST', panel.port, `/xhttp/${sid}/2`, c);
+    assert.equal((await timeout(request('POST', panel.port, `/sync/${sid}/1`, b), 10000, 'post seq1')).status, 200);
+    const p0 = request('POST', panel.port, `/sync/${sid}/0`, Buffer.concat([vlessHeader(port), a]));
+    const p2 = request('POST', panel.port, `/sync/${sid}/2`, c);
     const [r0, r2, actual] = await timeout(Promise.all([p0, p2, sink.completed]), 15000, 'ordered XHTTP packets');
     assert.equal(r0.status, 200);
     assert.equal(r2.status, 200);
@@ -422,7 +422,7 @@ test('transport integration', async (suite) => {
     const get = downlink(sid);
     t.after(get.destroy);
     const posted = new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/xhttp/${sid}`,
+      const req = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/sync/${sid}`,
         headers: { 'content-type': 'application/octet-stream' } }, (res) => {
         res.resume();
         res.on('end', () => resolve(res.statusCode));
@@ -569,9 +569,9 @@ test('transport integration', async (suite) => {
     const get = downlink(sid);
     t.after(get.destroy);
     const header = vlessHeader(port);
-    const first = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, header.subarray(0, 10)), 3000, 'split XHTTP seq0');
+    const first = await timeout(request('POST', panel.port, `/sync/${sid}/0`, header.subarray(0, 10)), 3000, 'split XHTTP seq0');
     assert.equal(first.status, 200);
-    const second = await timeout(request('POST', panel.port, `/xhttp/${sid}/1`, Buffer.concat([header.subarray(10), payload])), 3000, 'split XHTTP seq1');
+    const second = await timeout(request('POST', panel.port, `/sync/${sid}/1`, Buffer.concat([header.subarray(10), payload])), 3000, 'split XHTTP seq1');
     assert.equal(second.status, 200);
     const res = await timeout(get.response, 3000, 'split XHTTP response');
     t.after(() => res.destroy());
@@ -584,7 +584,7 @@ test('transport integration', async (suite) => {
     const sid = 'split-stream-header-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const upload = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/xhttp/${sid}`,
+    const upload = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/sync/${sid}`,
       headers: { 'content-type': 'application/octet-stream' } });
     upload.on('error', () => {});
     t.after(() => upload.destroy());
@@ -608,14 +608,14 @@ test('transport integration', async (suite) => {
     const get = downlink(sid);
     t.after(get.destroy);
     const header = vlessHeader(0, '', 3);
-    assert.equal((await request('POST', panel.port, `/xhttp/${sid}/0`, header.subarray(0, 10))).status, 200);
-    assert.equal((await request('POST', panel.port, `/xhttp/${sid}/1`, header.subarray(10))).status, 200);
+    assert.equal((await request('POST', panel.port, `/sync/${sid}/0`, header.subarray(0, 10))).status, 200);
+    assert.equal((await request('POST', panel.port, `/sync/${sid}/1`, header.subarray(10))).status, 200);
     const res = await timeout(get.response, 3000, 'packet MUX response');
     t.after(() => res.destroy());
     const [responseHeader] = await timeout(once(res, 'data'), 3000, 'packet MUX VLESS header');
     assert.deepEqual(Buffer.from(responseHeader), Buffer.from([0, 0]));
     const echo = once(res, 'data');
-    assert.equal((await request('POST', panel.port, `/xhttp/${sid}/2`,
+    assert.equal((await request('POST', panel.port, `/sync/${sid}/2`,
       muxFrame(1, 1, { host: 'target.test', port }, payload))).status, 200);
     const [raw] = await timeout(echo, 3000, 'packet MUX echo');
     const frame = Buffer.from(raw);
@@ -628,7 +628,7 @@ test('transport integration', async (suite) => {
     const sid = 'standalone-mux-stream-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const upload = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/xhttp/${sid}`,
+    const upload = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST', path: `/sync/${sid}`,
       headers: { 'content-type': 'application/octet-stream' } });
     upload.on('error', () => {});
     t.after(() => upload.destroy());
@@ -673,7 +673,7 @@ test('transport integration', async (suite) => {
     const sid = 'dual-stack-udp-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const post = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`,
+    const post = await timeout(request('POST', panel.port, `/sync/${sid}/0`,
       Buffer.concat([vlessHeader(port, 'dual-xhttp.test', 2), udpFrame(payloads[0])])), 3000, 'dual XHTTP init');
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 3000, 'dual XHTTP response');
@@ -695,7 +695,7 @@ test('transport integration', async (suite) => {
           buffer = buffer.subarray(2 + length);
           if (received.length === payloads.length) return resolve(received);
           const seq = received.length;
-          request('POST', panel.port, `/xhttp/${sid}/${seq}`, udpFrame(payloads[seq])).then((r) => {
+          request('POST', panel.port, `/sync/${sid}/${seq}`, udpFrame(payloads[seq])).then((r) => {
             if (r.status !== 200) reject(new Error(`XHTTP UDP POST returned ${r.status}`));
           }, reject);
         }
@@ -757,7 +757,7 @@ test('transport integration', async (suite) => {
     const sid = 'large-initial-payload-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const post = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, Buffer.concat([vlessHeader(port), payload])), 5000, 'large first XHTTP payload');
+    const post = await timeout(request('POST', panel.port, `/sync/${sid}/0`, Buffer.concat([vlessHeader(port), payload])), 5000, 'large first XHTTP payload');
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 3000, 'large first XHTTP downlink');
     t.after(() => res.destroy());
@@ -858,7 +858,7 @@ test('transport integration', async (suite) => {
     const sid = 'v6-only-udp-test';
     const get = downlink(sid);
     t.after(get.destroy);
-    const post = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`,
+    const post = await timeout(request('POST', panel.port, `/sync/${sid}/0`,
       Buffer.concat([vlessHeader(port, 'v6-only-xhttp.test', 2), udpFrame(payload)])), 3000, 'IPv6 XHTTP init');
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 3000, 'IPv6 XHTTP response');

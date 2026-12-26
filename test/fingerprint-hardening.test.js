@@ -76,8 +76,8 @@ async function launchPanel(t, overrides = {}) {
     cwd: ROOT,
     env: {
       ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', LOG_SENSITIVE_DETAILS: '0',
-      PUBLIC_HEALTH_MINIMAL: '', WS_CLOSE_REASON_DETAIL: '', XHTTP_CORS: '', NODE_ENV: '',
+      STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', LOG_SENSITIVE_DETAILS: '0',
+      PUBLIC_HEALTH_MINIMAL: '', WS_CLOSE_REASON_DETAIL: '', UPLINK_CORS: '', NODE_ENV: '',
       ...overrides
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -161,15 +161,15 @@ test('production defaults harden the anonymous surface without a flag', async (t
   const ws = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'ws'));
   const xhttp = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'xhttp'));
   assert.equal(ws.searchParams.get('path'), '/ws');
-  assert.equal(xhttp.searchParams.get('path'), '/xhttp');
+  assert.equal(xhttp.searchParams.get('path'), '/sync');
 });
 
 test('transport paths, CORS and WebSocket close reasons are configurable', async (t) => {
   const panel = await launchPanel(t, {
     NODE_ENV: 'production',
     WS_PATH: '/media/stream',
-    XHTTP_PATH: '/content/sync',
-    XHTTP_CORS: '0'
+    UPLINK_PATH: '/content/sync',
+    UPLINK_CORS: '0'
   });
 
   // Old default paths are no longer accepted for websocket upgrades.
@@ -238,11 +238,11 @@ test('legacy behavior remains available through explicit opt-in flags', async (t
   const panel = await launchPanel(t, {
     NODE_ENV: 'production',
     PUBLIC_HEALTH_MINIMAL: '0',
-    XHTTP_CORS: '1',
+    UPLINK_CORS: '1',
     WS_CLOSE_REASON_DETAIL: '1'
   });
   assert.match((await request(panel.port, 'GET', '/health')).body.toString(), /stable-r1/);
-  const options = await request(panel.port, 'OPTIONS', '/xhttp/abc');
+  const options = await request(panel.port, 'OPTIONS', '/sync/abc');
   assert.equal(options.headers['access-control-allow-origin'], '*');
   const ws = new WebSocket(`ws://127.0.0.1:${panel.port}/ws`);
   ws.on('error', () => {});

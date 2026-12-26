@@ -5,17 +5,17 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const net = require('node:net');
 const { once } = require('node:events');
-const { RealityBridge, readConfig, makeLink, privateSource } = require('../scripts/reality-bridge');
+const { Channel, readConfig, makeLink, privateSource } = require('../scripts/channel');
 
 const pair = crypto.generateKeyPairSync('x25519');
 const privateKey = pair.privateKey.export({ format: 'jwk' }).d;
 const publicKey = pair.publicKey.export({ format: 'jwk' }).x;
 function env() {
   return {
-    REALITY_ENABLED: '1', REALITY_PORT: '8443', REALITY_PUBLIC_PORT: '443',
-    REALITY_PUBLIC_HOST: 'edge.example.com', REALITY_SNI: 'cover.example.com',
-    REALITY_PRIVATE_KEY: privateKey, REALITY_SHORT_ID: '0123456789abcdef',
-    REALITY_ACK_DIRECT_SOURCE_IP: '1', XRAY_BIN: '/opt/xray'
+    STREAM_ENABLED: '1', STREAM_PORT: '8443', STREAM_PUBLIC_PORT: '443',
+    STREAM_PUBLIC_HOST: 'edge.example.com', STREAM_SNI: 'cover.example.com',
+    STREAM_PRIVATE_KEY: privateKey, STREAM_SHORT_ID: '0123456789abcdef',
+    STREAM_ACK_DIRECT_SOURCE_IP: '1', STREAM_BIN: '/opt/xray'
   };
 }
 
@@ -38,26 +38,26 @@ test('REALITY config derives its public key and leaves Vision disabled', () => {
 
 test('REALITY requires explicit, valid and distinct configuration', () => {
   const checks = [
-    ['REALITY_ACK_DIRECT_SOURCE_IP', '', 'source_ip_not_acknowledged'],
-    ['REALITY_PORT', '3000', 'port_conflicts_with_http'],
-    ['REALITY_PORT', '65536', 'invalid_listen_port'],
-    ['REALITY_PUBLIC_PORT', '', 'invalid_public_port'],
-    ['REALITY_PUBLIC_HOST', 'bad host:443', 'invalid_public_host'],
-    ['REALITY_SNI', 'localhost', 'invalid_server_name'],
-    ['REALITY_SNI', '127.0.0.1', 'invalid_server_name'],
-    ['REALITY_SNI', 'bad.local', 'invalid_server_name'],
-    ['REALITY_PRIVATE_KEY', 'bad', 'invalid_private_key'],
-    ['REALITY_SHORT_ID', 'short', 'invalid_short_id'],
-    ['XRAY_BIN', 'xray', 'sidecar_path_not_absolute'],
-    ['REALITY_MAX_CONNECTIONS', '0', 'invalid_connection_cap'],
-    ['REALITY_MAX_CONNECTIONS', '2049', 'invalid_connection_cap']
+    ['STREAM_ACK_DIRECT_SOURCE_IP', '', 'source_ip_not_acknowledged'],
+    ['STREAM_PORT', '3000', 'port_conflicts_with_http'],
+    ['STREAM_PORT', '65536', 'invalid_listen_port'],
+    ['STREAM_PUBLIC_PORT', '', 'invalid_public_port'],
+    ['STREAM_PUBLIC_HOST', 'bad host:443', 'invalid_public_host'],
+    ['STREAM_SNI', 'localhost', 'invalid_server_name'],
+    ['STREAM_SNI', '127.0.0.1', 'invalid_server_name'],
+    ['STREAM_SNI', 'bad.local', 'invalid_server_name'],
+    ['STREAM_PRIVATE_KEY', 'bad', 'invalid_private_key'],
+    ['STREAM_SHORT_ID', 'short', 'invalid_short_id'],
+    ['STREAM_BIN', 'xray', 'sidecar_path_not_absolute'],
+    ['STREAM_MAX_CONNECTIONS', '0', 'invalid_connection_cap'],
+    ['STREAM_MAX_CONNECTIONS', '2049', 'invalid_connection_cap']
   ];
   for (const [name, value, code] of checks) {
     assert.throws(() => readConfig({ ...env(), [name]: value }, 3000), (error) => error.code === code, name);
   }
-  const local = readConfig({ ...env(), REALITY_SNI: 'localhost', REALITY_ALLOW_LOCAL_TARGET: '1' }, 3000);
+  const local = readConfig({ ...env(), STREAM_SNI: 'localhost', STREAM_ALLOW_LOCAL_TARGET: '1' }, 3000);
   assert.equal(local.serverName, 'localhost');
-  const v6 = readConfig({ ...env(), REALITY_PUBLIC_HOST: '[2001:4860:4860::8888]' }, 3000);
+  const v6 = readConfig({ ...env(), STREAM_PUBLIC_HOST: '[2001:4860:4860::8888]' }, 3000);
   assert.match(makeLink(v6, { uuid: '11111111111111111111111111111111' }), /@\[2001:4860:4860::8888\]:443\?/);
 });
 
@@ -73,7 +73,7 @@ test('non-public socket peers fail closed by default, including IPv4-mapped IPv6
 });
 
 test('disabled REALITY mode does not start a process or change subscription links', async () => {
-  const bridge = new RealityBridge({ env: {}, httpPort: 3000, guard: {}, memoryLimitMb: 128,
+  const bridge = new Channel({ env: {}, httpPort: 3000, guard: {}, memoryLimitMb: 128,
     onTunnel: () => { throw new Error('not called'); }, log: () => { throw new Error('not called'); } });
   await bridge.start();
   assert.equal(bridge.health().status, 'disabled');
@@ -84,7 +84,7 @@ test('disabled REALITY mode does not start a process or change subscription link
 
 test('loopback bridge requires a live single-use ingress cookie and bounds its header', async (t) => {
   const accepted = [];
-  const bridge = new RealityBridge({ env: {}, httpPort: 3000, guard: {}, memoryLimitMb: 1024,
+  const bridge = new Channel({ env: {}, httpPort: 3000, guard: {}, memoryLimitMb: 1024,
     onTunnel: (socket, ip, initial) => { accepted.push({ ip, data: initial.toString() }); socket.destroy(); }, log: () => {} });
   bridge.status = 'ready';
   bridge.backend = net.createServer({ pauseOnConnect: true }, (socket) => bridge.acceptBackend(socket));

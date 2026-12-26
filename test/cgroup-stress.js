@@ -147,7 +147,7 @@ function openXhttpClient(port, upstreamPort, index) {
       entry.close();
       resolve(null);
     };
-    getReq = http.get({ host: '127.0.0.1', port, path: `/xhttp/${sid}` }, (res) => {
+    getReq = http.get({ host: '127.0.0.1', port, path: `/sync/${sid}` }, (res) => {
       if (res.statusCode === 503) { res.resume(); rejectNew(); return; }
       if (res.statusCode !== 200) return fail(new Error(`XHTTP status ${res.statusCode}`));
       entry.resume = () => res.resume();
@@ -164,7 +164,7 @@ function openXhttpClient(port, upstreamPort, index) {
     });
     getReq.on('error', fail);
     const body = firstPacket(upstreamPort);
-    postReq = http.request({ host: '127.0.0.1', port, path: `/xhttp/${sid}/0`, method: 'POST',
+    postReq = http.request({ host: '127.0.0.1', port, path: `/sync/${sid}/0`, method: 'POST',
       headers: { 'content-type': 'application/octet-stream', 'content-length': body.length } }, (res) => {
       res.resume();
       if (res.statusCode === 503) rejectNew();

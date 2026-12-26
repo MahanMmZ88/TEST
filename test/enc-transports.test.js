@@ -1,7 +1,7 @@
 'use strict';
 
 // SS2022-over-transport tests: the SS2022 AEAD engine (2022-blake3-aes-256-gcm)
-// hosted on the panel port over WebSocket (/ssws) and XHTTP (/xhttp-ss) for
+// hosted on the panel port over WebSocket (/m1) and XHTTP (/m2) for
 // deployments that cannot expose the raw 8388 listener. The client crypto
 // below mirrors the TCP client in traffic-encryption.test.js.
 const { test } = require('node:test');
@@ -96,7 +96,7 @@ async function launchPanel(t, overrides = {}) {
     cwd: ROOT,
     env: {
       ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0',
+      STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0',
       ...overrides
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -322,7 +322,7 @@ function ssChunkBytes(key, counter, payload) {
 }
 
 async function ssOverWs(t, panelPort, psk, targetPort, head, big) {
-  const ws = new WebSocket(`ws://127.0.0.1:${panelPort}/ssws`, { perMessageDeflate: false });
+  const ws = new WebSocket(`ws://127.0.0.1:${panelPort}/m1`, { perMessageDeflate: false });
   ws.on('error', () => {});
   t.after(() => { try { ws.terminate(); } catch (_) {} });
   await timeout(once(ws, 'open'), 4000, 'SS-over-WS open');
@@ -350,7 +350,7 @@ async function ssOverXhttp(t, panelPort, psk, targetPort, head, big) {
   const sid = `ssxhttp-${crypto.randomBytes(4).toString('hex')}`;
   const pt = new PassThrough();
   const res = await timeout(new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/xhttp-ss/${sid}` }, resolve);
+    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/m2/${sid}` }, resolve);
     req.on('error', reject);
   }), 5000, 'XHTTP downlink headers');
   assert.equal(res.statusCode, 200);
@@ -361,15 +361,15 @@ async function ssOverXhttp(t, panelPort, psk, targetPort, head, big) {
   const { salt, key, flight, counter } = ssTcpFirstFlight(psk, 'target.test', targetPort, head);
   const collected = ssTcpCollect(pt, psk, salt, head.length + big.length);
   collected.catch(() => {});
-  assert.equal((await httpRequest(panelPort, 'POST', `/xhttp-ss/${sid}/0`, flight.subarray(0, 25))).status, 200);
+  assert.equal((await httpRequest(panelPort, 'POST', `/m2/${sid}/0`, flight.subarray(0, 25))).status, 200);
   const rest = Buffer.concat([flight.subarray(25), ssChunkBytes(key, counter, big)]);
-  assert.equal((await httpRequest(panelPort, 'POST', `/xhttp-ss/${sid}/1`, rest)).status, 200);
+  assert.equal((await httpRequest(panelPort, 'POST', `/m2/${sid}/1`, rest)).status, 200);
   return collected;
 }
 
 test('SS2022 runs over WS and XHTTP on the panel port', { timeout: 60000 }, async (t) => {
   const ssPort = await freePort();
-  const panel = await launchPanel(t, { SS2022_PORT: String(ssPort) });
+  const panel = await launchPanel(t, { ENC_PORT: String(ssPort) });
   const target = await echoTarget(t);
   const cookie = await login(panel.port);
 
@@ -377,17 +377,17 @@ test('SS2022 runs over WS and XHTTP on the panel port', { timeout: 60000 }, asyn
   const psk = Buffer.from(cfg.password, 'base64');
   assert.equal(psk.length, 32);
 
-  const transportsCfg = await apiJson(panel.port, `/api/users/${USER_ID}/config/ss2022-transports`, cookie);
+  const transportsCfg = await apiJson(panel.port, `/api/users/${USER_ID}/config/enc-transports`, cookie);
   assert.equal(transportsCfg.method, '2022-blake3-aes-256-gcm');
   assert.equal(transportsCfg.password, cfg.password);
   assert.equal(transportsCfg.ws.protocol, 'shadowsocks');
   assert.equal(transportsCfg.ws.streamSettings.network, 'ws');
-  assert.equal(transportsCfg.ws.streamSettings.wsSettings.path, '/ssws');
+  assert.equal(transportsCfg.ws.streamSettings.wsSettings.path, '/m1');
   assert.equal(transportsCfg.ws.settings.servers[0].port, panel.port);
   assert.equal(transportsCfg.ws.settings.servers[0].method, '2022-blake3-aes-256-gcm');
   assert.equal(transportsCfg.xhttp.protocol, 'shadowsocks');
   assert.equal(transportsCfg.xhttp.streamSettings.network, 'xhttp');
-  assert.equal(transportsCfg.xhttp.streamSettings.xhttpSettings.path, '/xhttp-ss');
+  assert.equal(transportsCfg.xhttp.streamSettings.xhttpSettings.path, '/m2');
   assert.equal(transportsCfg.xhttp.streamSettings.xhttpSettings.mode, 'packet-up');
   assert.equal(transportsCfg.xhttp.settings.servers[0].port, panel.port);
 
@@ -405,12 +405,12 @@ test('SS2022 runs over WS and XHTTP on the panel port', { timeout: 60000 }, asyn
   assert.equal(transportsCfg.wsSingbox.server_port, panel.port);
   assert.equal(transportsCfg.wsSingbox.password, transportsCfg.password);
   assert.equal(transportsCfg.wsSingbox.transport.type, 'ws');
-  assert.equal(transportsCfg.wsSingbox.transport.path, '/ssws');
+  assert.equal(transportsCfg.wsSingbox.transport.path, '/m1');
 
   const keepalive = await apiJson(panel.port, '/api/keepalive', cookie);
   assert.equal(keepalive.ss_over_transports, true);
-  assert.equal(keepalive.ss_ws_path, '/ssws');
-  assert.equal(keepalive.ss_xhttp_path, '/xhttp-ss');
+  assert.equal(keepalive.ss_ws_path, '/m1');
+  assert.equal(keepalive.ss_xhttp_path, '/m2');
 
   const head = pattern(1024);
   const big = pattern(200 * 1024);
@@ -421,7 +421,7 @@ test('SS2022 runs over WS and XHTTP on the panel port', { timeout: 60000 }, asyn
 test('SS-over-WS quietly rejects a wrong PSK', { timeout: 30000 }, async (t) => {
   const panel = await launchPanel(t, {});
   const target = await echoTarget(t);
-  const ws = new WebSocket(`ws://127.0.0.1:${panel.port}/ssws`, { perMessageDeflate: false });
+  const ws = new WebSocket(`ws://127.0.0.1:${panel.port}/m1`, { perMessageDeflate: false });
   ws.on('error', () => {});
   t.after(() => { try { ws.terminate(); } catch (_) {} });
   await timeout(once(ws, 'open'), 4000, 'SS-over-WS open (bad PSK)');

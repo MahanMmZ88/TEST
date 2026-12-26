@@ -18,7 +18,7 @@ const ROOT = path.resolve(__dirname, '..');
 const BUILDER = path.join(ROOT, 'scripts/build-protected-release.js');
 const MAGIC = Buffer.from('APPBUNDLE1');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const DECRYPTOR = path.join(ROOT, 'scripts/decrypt-for-build.cjs');
+const DECRYPTOR = path.join(ROOT, 'scripts/build-check.cjs');
 let temp, outputBase, keyFile, key, output, plainRoot = ROOT;
 
 function build(extra = {}) {
@@ -87,7 +87,7 @@ async function launch(dbPath, tempDir, releaseDir = output) {
   const child = spawn(process.execPath, [path.join(releaseDir, 'app.cjs')], {
     cwd: releaseDir,
     env: { ...process.env, RELEASE_PACKAGE_KEY: key, PORT: String(port), DB_PATH: dbPath,
-      TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, NODE_OPTIONS: '', REALITY_ENABLED: '0',
+      TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, NODE_OPTIONS: '', STREAM_ENABLED: '0',
       MEMORY_GUARD: '0', KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -131,13 +131,13 @@ before(() => {
   temp = fs.mkdtempSync(path.join(os.tmpdir(), 'package-test-'));
   outputBase = path.join(temp, 'output');
   keyFile = path.join(temp, 'secrets', 'package.key');
-  // Root server.js is the vault bootstrap stub in git (VAULT-README.md).
-  // When it is not the real plaintext app, decrypt the vault into a
+  // Root server.js is the loader stub in git (OPERATIONS.md).
+  // When it is not the real plaintext app, unpack the sealed store into a
   // staging dir for the builder + expectations below. Local plaintext,
   // when present (owner decrypted for editing), is used directly.
   const rootServerHead = fs.existsSync(path.join(ROOT, 'server.js'))
     ? fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').slice(0, 8192) : '';
-  const rootIsBootstrap = rootServerHead.includes('VAULT-BOOTSTRAP');
+  const rootIsBootstrap = rootServerHead.includes('RT-LOADER');
   if (!fs.existsSync(path.join(ROOT, 'server.js')) || rootIsBootstrap) {
     plainRoot = path.join(temp, 'plain');
     const decrypted = spawnSync(process.execPath, [DECRYPTOR, '--out', plainRoot], {
@@ -167,10 +167,10 @@ test('export contains an authenticated encrypted payload, not source, database, 
   for (const name of names) assert.equal(fs.readFileSync(path.join(output, name)).includes(Buffer.from(key)), false);
   const archive = decode(bundle);
   assert.deepEqual(archive.files.map((file) => file.path), [
-    'server.js', 'scripts/memory-guard.js', 'scripts/reality-bridge.js', 'public/login.html', 'public/dashboard.html'
+    'server.js', 'scripts/memory-guard.js', 'scripts/channel.js', 'public/login.html', 'public/dashboard.html'
   ]);
   for (const file of archive.files) {
-    const base = file.path === 'server.js' ? plainRoot : ROOT;
+    const base = (file.path === 'server.js' || file.path.startsWith('public/')) ? plainRoot : ROOT;
     let expected = fs.readFileSync(path.join(base, file.path), 'utf8');
     if (file.path === 'server.js') {
       expected = expected.replace('const SEED_DB_PATH = path.join(__dirname, DB_FILE_NAME);',
@@ -277,11 +277,11 @@ test('packaged app serves assets, saves data on shutdown, restarts, and cleans t
   assert.equal(health.db_path, dbPath);
   const loginPage = await request(first.port, 'GET', '/');
   assert.equal(loginPage.status, 200);
-  assert.deepEqual(loginPage.body, fs.readFileSync(path.join(ROOT, 'public/login.html')));
+  assert.deepEqual(loginPage.body, fs.readFileSync(path.join(plainRoot, 'public/login.html')));
   const cookie = await login(first.port);
   const dashboard = await request(first.port, 'GET', '/panel', undefined, { cookie });
   assert.equal(dashboard.status, 200);
-  assert.deepEqual(dashboard.body, fs.readFileSync(path.join(ROOT, 'public/dashboard.html')));
+  assert.deepEqual(dashboard.body, fs.readFileSync(path.join(plainRoot, 'public/dashboard.html')));
   const add = await request(first.port, 'POST', '/api/users', { remark: 'saved-fixture' }, { cookie });
   assert.equal(add.status, 200);
   assert.equal(first.logs().includes(key), false);

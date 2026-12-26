@@ -65,7 +65,7 @@ function header(host, port) {
 function openDownlink(port, id) {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.get({ host: '127.0.0.1', port, path: `/xhttp/${id}` }, resolve);
+    req = http.get({ host: '127.0.0.1', port, path: `/sync/${id}` }, resolve);
     req.on('error', reject);
   });
   response.catch(() => {});
@@ -151,12 +151,12 @@ async function run() {
   const baseline = groupNumber('memory.current');
   const pending = [];
   const slow = openDownlink(port, 'stalled');
-  const first = request(port, 'POST', '/xhttp/stalled/0', header('never-dns.test', 443));
+  const first = request(port, 'POST', '/sync/stalled/0', header('never-dns.test', 443));
   first.catch(() => {}); pending.push(first);
   await waitForCount(port, 1);
   const small = Buffer.alloc(8192, 0x61);
   for (let seq = 1; seq <= 24; seq++) {
-    const post = request(port, 'POST', `/xhttp/stalled/${seq}`, small);
+    const post = request(port, 'POST', `/sync/stalled/${seq}`, small);
     post.catch(() => {}); pending.push(post);
   }
   await waitForCount(port, 25);
@@ -166,13 +166,13 @@ async function run() {
   const slowBodies = [];
   for (let seq = 0; seq < 66; seq++) {
     const req = http.request({ host: '127.0.0.1', port, method: 'POST',
-      path: `/xhttp/slow-body/${seq}`, headers: { 'content-length': 1024 } });
+      path: `/sync/slow-body/${seq}`, headers: { 'content-length': 1024 } });
     req.on('error', () => {});
     req.write('x');
     slowBodies.push(req);
   }
   await waitForReaders(port, 2, 64);
-  const waiterOverflow = await timeout(request(port, 'POST', '/xhttp/slow-body/66', Buffer.alloc(0)),
+  const waiterOverflow = await timeout(request(port, 'POST', '/sync/slow-body/66', Buffer.alloc(0)),
     4000, 'body-waiter cap rejection');
   assert.equal(waiterOverflow.status, 503);
   // Let the admission projection settle; the stalled flows remain open.
@@ -180,7 +180,7 @@ async function run() {
   const healthy = openDownlink(port, 'healthy');
   const started = Date.now();
   const before = Buffer.from('healthy-before-pressure');
-  const post = await timeout(request(port, 'POST', '/xhttp/healthy/0',
+  const post = await timeout(request(port, 'POST', '/sync/healthy/0',
     Buffer.concat([header('target.test', targetPort), before])), 4000, 'healthy admission');
   assert.equal(post.status, 200);
   const res = await timeout(healthy.response, 4000, 'healthy downlink');
@@ -194,24 +194,24 @@ async function run() {
   // Exercise the independent byte cap with real socket-backed 1 MiB POSTs.
   const large = Buffer.alloc(1024 * 1024, 0x62);
   for (let seq = 25; seq <= 27; seq++) {
-    const p = request(port, 'POST', `/xhttp/stalled/${seq}`, large);
+    const p = request(port, 'POST', `/sync/stalled/${seq}`, large);
     p.catch(() => {}); pending.push(p);
     await waitForCount(port, seq + 1);
   }
-  const refused = await timeout(request(port, 'POST', '/xhttp/stalled/28', large), 4000, 'byte-cap rejection');
+  const refused = await timeout(request(port, 'POST', '/sync/stalled/28', large), 4000, 'byte-cap rejection');
   assert.equal(refused.status, 503);
   const pressured = await health(port);
   assert.ok(pressured.memory_guard.xhttp_packet_buffer_bytes <= 5 * 1024 * 1024);
   assert.ok(pressured.memory_guard.xhttp_packet_buffer_count <= 257);
   assert.equal(pressured.transports.xhttp.packet_readers_active, 0);
   const during = Buffer.from('healthy-during-pressure');
-  assert.equal((await timeout(request(port, 'POST', '/xhttp/healthy/1', during), 4000, 'healthy under load')).status, 200);
+  assert.equal((await timeout(request(port, 'POST', '/sync/healthy/1', during), 4000, 'healthy under load')).status, 200);
   assert.deepEqual(await timeout(read(before.length + during.length + 2), 4000, 'echo under load'),
     Buffer.concat([Buffer.from([0, 0]), before, during]));
   slow.close();
   await waitForCount(port, 0);
   const after = Buffer.from('healthy-after-cleanup');
-  assert.equal((await timeout(request(port, 'POST', '/xhttp/healthy/2', after), 4000, 'healthy recovery')).status, 200);
+  assert.equal((await timeout(request(port, 'POST', '/sync/healthy/2', after), 4000, 'healthy recovery')).status, 200);
   assert.deepEqual(await timeout(read(before.length + during.length + after.length + 2), 4000, 'recovery echo'),
     Buffer.concat([Buffer.from([0, 0]), before, during, after]));
   healthy.close();
@@ -221,24 +221,24 @@ async function run() {
   const tiny = Buffer.from('x');
   for (let session = 0; session < 8; session++) {
     for (let seq = 1; seq <= 32; seq++) {
-      assert.equal((await request(port, 'POST', `/xhttp/count-${session}/${seq}`, tiny)).status, 200);
+      assert.equal((await request(port, 'POST', `/sync/count-${session}/${seq}`, tiny)).status, 200);
     }
     await sleep(350); // do not turn this into an admission-projection test
   }
   let countSnapshot = await waitForCount(port, 256);
   assert.equal(countSnapshot.memory_guard.xhttp_packet_buffer_bytes, 256);
-  assert.equal((await request(port, 'POST', '/xhttp/count-overflow/1', tiny)).status, 503);
+  assert.equal((await request(port, 'POST', '/sync/count-overflow/1', tiny)).status, 503);
   // The missing sequence gets the single global reserve even when full.
-  const missing = request(port, 'POST', '/xhttp/count-0/0', header('never-dns.test', 443));
+  const missing = request(port, 'POST', '/sync/count-0/0', header('never-dns.test', 443));
   missing.catch(() => {}); pending.push(missing);
   await waitForCount(port, 257);
-  assert.equal((await request(port, 'POST', '/xhttp/count-overflow/2', tiny)).status, 503);
+  assert.equal((await request(port, 'POST', '/sync/count-overflow/2', tiny)).status, 503);
   const release = openDownlink(port, 'count-0');
   await sleep(100);
   release.close();
   countSnapshot = await waitForCount(port, 224);
   assert.equal(countSnapshot.memory_guard.xhttp_packet_buffer_bytes, 224);
-  assert.equal((await request(port, 'POST', '/xhttp/count-overflow/1', tiny)).status, 200);
+  assert.equal((await request(port, 'POST', '/sync/count-overflow/1', tiny)).status, 200);
   await waitForCount(port, 225);
   const final = await health(port);
   const memoryEvents = groupStats('memory.events');

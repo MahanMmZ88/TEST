@@ -1,7 +1,7 @@
 'use strict';
 
 // Optional end-to-end test with an independently installed Xray-core binary.
-// Requires openssl and XRAY_BIN=/absolute/path/to/xray (or xray on PATH).
+// Requires openssl and STREAM_BIN=/absolute/path/to/xray (or xray on PATH).
 // This is a local simulation: TLS terminates at a loopback H2/H1+WS edge which
 // forwards to the real Node origin. DNS loopback overrides are test-only.
 // MEMORY_GUARD is disabled here; use cgroup-stream-stress.js for a real guard.
@@ -20,7 +20,7 @@ const path = require('node:path');
 const { Transform } = require('node:stream');
 
 const ROOT = path.join(__dirname, '..');
-const XRAY = process.env.XRAY_BIN || 'xray';
+const XRAY = process.env.STREAM_BIN || 'xray';
 const MEMORY_MB = Number(process.env.XRAY_TEST_MEMORY_MB || 1024);
 const rawSoakSeconds = Number(process.env.XRAY_TEST_SOAK_SECONDS || 0);
 const SOAK_SECONDS = Number.isFinite(rawSoakSeconds) ? Math.max(0, Math.min(rawSoakSeconds, 600)) : 0;
@@ -306,7 +306,7 @@ async function run() {
       const streamSettings = mode === 'ws'
         ? { network: 'ws', security: 'tls', wsSettings: { path: '/ws', host: 'localhost' } }
         : { network: 'xhttp', security: 'tls', xhttpSettings: {
-          path: '/xhttp', host: 'localhost', mode, xmux: { hKeepAlivePeriod: keepalive }
+          path: '/sync', host: 'localhost', mode, xmux: { hKeepAlivePeriod: keepalive }
         } };
       streamSettings.tlsSettings = { serverName: 'localhost',
         alpn: mode === 'ws' || http1 ? ['http/1.1'] : ['h2', 'http/1.1'], pinnedPeerCertSha256: pin };

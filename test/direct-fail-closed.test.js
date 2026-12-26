@@ -79,9 +79,9 @@ async function launchPanel(db, snapshot, limit, item) {
       '--require', path.join(__dirname, 'helpers/loopback.js'), path.join(ROOT, 'server.js')], {
       cwd: ROOT, env: { ...process.env, PORT: String(port), DB_PATH: db, KEEPALIVE_ENABLED: '0', NODE_OPTIONS: '',
         MEMORY_LIMIT_MB: String(limit), MEMORY_GUARD: '1', PANEL_TEST_MEMORY_SNAPSHOT: snapshot,
-        REALITY_ENABLED: '1', REALITY_PORT: String(rawPort), REALITY_PUBLIC_HOST: 'example.com',
-        REALITY_PUBLIC_PORT: '443', REALITY_SNI: 'example.com', REALITY_PRIVATE_KEY: privateKey,
-        REALITY_SHORT_ID: '0123456789abcdef', REALITY_ACK_DIRECT_SOURCE_IP: '1', ...item.overrides },
+        STREAM_ENABLED: '1', STREAM_PORT: String(rawPort), STREAM_PUBLIC_HOST: 'example.com',
+        STREAM_PUBLIC_PORT: '443', STREAM_SNI: 'example.com', STREAM_PRIVATE_KEY: privateKey,
+        STREAM_SHORT_ID: '0123456789abcdef', STREAM_ACK_DIRECT_SOURCE_IP: '1', ...item.overrides },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let logs = '';
@@ -118,9 +118,9 @@ test('optional REALITY configuration fails closed while original WS and subscrip
   await once(target, 'listening');
   t.after(() => target.close());
   const cases = [
-    { name: 'source IP acknowledgement missing', overrides: { REALITY_ACK_DIRECT_SOURCE_IP: '' }, reason: 'source_ip_not_acknowledged' },
-    { name: 'sidecar missing', overrides: { XRAY_BIN: '/definitely-not-present-xray' }, reason: 'sidecar_binary_unavailable' },
-    { name: 'unverified sidecar', overrides: { XRAY_BIN: '/bin/true' }, reason: 'sidecar_binary_mismatch' },
+    { name: 'source IP acknowledgement missing', overrides: { STREAM_ACK_DIRECT_SOURCE_IP: '' }, reason: 'source_ip_not_acknowledged' },
+    { name: 'sidecar missing', overrides: { STREAM_BIN: '/definitely-not-present-xray' }, reason: 'sidecar_binary_unavailable' },
+    { name: 'unverified sidecar', overrides: { STREAM_BIN: '/bin/true' }, reason: 'sidecar_binary_mismatch' },
     { name: 'guard disabled', overrides: { MEMORY_GUARD: '0' }, reason: 'cgroup_memory_guard_required' },
     { name: 'small memory plan', limitMb: 128, overrides: {}, reason: 'memory_limit_below_256mib' }
   ];

@@ -85,7 +85,7 @@ async function launchPanel(t, overrides = {}) {
     path.join(ROOT, 'server.js')
   ], { cwd: ROOT, env: {
     ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-    REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', KEEPALIVE_URL: '', KEEPALIVE_AUTO_DETECT: '1',
+    STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', KEEPALIVE_URL: '', KEEPALIVE_AUTO_DETECT: '1',
     KEEPALIVE_USER_AGENT: '', KEEPALIVE_INTERVAL_MS: '', PANEL_TEST_KEEPALIVE_TICK_MS: '120',
     LOG_SENSITIVE_DETAILS: '0', PUBLIC_HEALTH_MINIMAL: '0', ...overrides
   }, stdio: ['ignore', 'pipe', 'pipe'] });

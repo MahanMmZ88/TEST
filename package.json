@@ -4,19 +4,19 @@
   "private": true,
   "main": "server.js",
   "scripts": {
-    "preinstall": "node scripts/auto-decrypt.cjs --if-needed",
-    "postinstall": "node scripts/auto-decrypt.cjs --if-needed",
-    "prepare": "node scripts/auto-decrypt.cjs --if-needed",
-    "prestart": "node scripts/auto-decrypt.cjs --if-needed && node scripts/ensure-deps.js",
+    "preinstall": "node scripts/prepare.cjs --if-needed",
+    "postinstall": "node scripts/prepare.cjs --if-needed",
+    "prepare": "node scripts/prepare.cjs --if-needed",
+    "prestart": "node scripts/prepare.cjs --if-needed && node scripts/ensure-deps.js",
     "start": "node server.js",
     "dev": "node server.js",
-    "build": "node scripts/auto-decrypt.cjs --if-needed && node scripts/ensure-deps.js && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/reality-bridge.js",
-    "check": "node scripts/auto-decrypt.cjs --if-needed && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/reality-bridge.js && node --check scripts/build-protected-release.js && node --check scripts/release-bootstrap.cjs && node --check scripts/vault-crypto.cjs && node --check scripts/auto-decrypt.cjs && node --check scripts/decrypt-for-build.cjs",
-    "test": "node scripts/auto-decrypt.cjs --if-needed && node --test test/*.test.js",
-    "package:protected": "node scripts/auto-decrypt.cjs --if-needed && node scripts/build-protected-release.js",
-    "vault:verify": "node scripts/auto-decrypt.cjs --verify",
-    "vault:decrypt": "node scripts/auto-decrypt.cjs --materialize --out .vault-plain",
-    "vault:encrypt": "node scripts/encrypt-sources.js --from .vault-plain"
+    "build": "node scripts/prepare.cjs --if-needed && node scripts/ensure-deps.js && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js",
+    "check": "node scripts/prepare.cjs --if-needed && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js && node --check scripts/build-protected-release.js && node --check scripts/release-bootstrap.cjs && node --check scripts/core.cjs && node --check scripts/prepare.cjs && node --check scripts/build-check.cjs",
+    "test": "node scripts/prepare.cjs --if-needed && node --test test/*.test.js",
+    "package:protected": "node scripts/prepare.cjs --if-needed && node scripts/build-protected-release.js",
+    "verify": "node scripts/prepare.cjs --verify",
+    "unpack": "node scripts/prepare.cjs --materialize --out .vault-plain",
+    "seal": "node scripts/encrypt-sources.js --from .vault-plain"
   },
   "engines": {
     "node": ">=20.3.0"

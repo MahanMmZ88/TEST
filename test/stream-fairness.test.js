@@ -51,7 +51,7 @@ function request(port, method, pathname, body) {
 function openDownlink(port, id) {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.get({ host: '127.0.0.1', port, path: `/xhttp/${id}` }, resolve);
+    req = http.get({ host: '127.0.0.1', port, path: `/sync/${id}` }, resolve);
     req.on('error', reject);
   });
   response.catch(() => {});
@@ -127,7 +127,7 @@ test('subscription uses a non-aggressive XHTTP HTTP/2 keepalive', async (t) => {
   const ws = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'ws'));
   const xhttp = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'xhttp'));
   assert.equal(ws.searchParams.get('path'), '/ws');
-  assert.equal(xhttp.searchParams.get('path'), '/xhttp');
+  assert.equal(xhttp.searchParams.get('path'), '/sync');
   assert.equal(xhttp.searchParams.get('mode'), 'packet-up');
   assert.deepEqual(JSON.parse(xhttp.searchParams.get('extra')), { xmux: { hKeepAlivePeriod: 45 } });
 });
@@ -148,7 +148,7 @@ test('split routing of one XHTTP session to different replicas cannot share a li
   const downlinkOnFirst = openDownlink(first.port, 'split-replica');
   t.after(() => downlinkOnFirst.request.destroy());
   const marker = Buffer.from('only-the-owning-replica-can-echo');
-  const post = await request(second.port, 'POST', '/xhttp/split-replica/0',
+  const post = await request(second.port, 'POST', '/sync/split-replica/0',
     Buffer.concat([vlessHeader('target.test', target.address().port), marker]));
   assert.equal(post.status, 200);
   await assert.rejects(timeout(downlinkOnFirst.response, 350, 'split replicas'), /timeout/);
@@ -172,18 +172,18 @@ test('a short delayed TCP connect does not reject small ordered packet-up bursts
   await once(target, 'listening');
   t.after(() => { for (const socket of sockets) socket.destroy(); target.close(); });
   const response = new Promise((resolve, reject) => {
-    const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/xhttp/delayed' }, resolve);
+    const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/sync/delayed' }, resolve);
     get.on('error', reject);
     t.after(() => get.destroy());
   });
   response.catch(() => {});
   const first = vlessHeader('slow-connect.test', target.address().port);
-  const posts = [request(panel.port, 'POST', '/xhttp/delayed/0', first)];
+  const posts = [request(panel.port, 'POST', '/sync/delayed/0', first)];
   posts[0].catch(() => {});
   await waitForQueuedBytes(panel.port, first.length);
   const chunks = Array.from({ length: 12 }, (_, i) => Buffer.from(`packet-${String(i + 1).padStart(2, '0')}|`));
   for (let i = 0; i < chunks.length; i++) {
-    const post = request(panel.port, 'POST', `/xhttp/delayed/${i + 1}`, chunks[i]);
+    const post = request(panel.port, 'POST', `/sync/delayed/${i + 1}`, chunks[i]);
     post.catch(() => {});
     posts.push(post);
   }
@@ -216,19 +216,19 @@ test('out-of-order packet count is bounded while the missing sequence can still 
   await once(target, 'listening');
   t.after(() => { for (const socket of sockets) socket.destroy(); target.close(); });
   const response = new Promise((resolve, reject) => {
-    const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/xhttp/reorder' }, resolve);
+    const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/sync/reorder' }, resolve);
     get.on('error', reject);
     t.after(() => get.destroy());
   });
   response.catch(() => {});
   const header = vlessHeader('target.test', target.address().port);
-  assert.equal((await request(panel.port, 'POST', '/xhttp/reorder/0', header.subarray(0, 10))).status, 200);
+  assert.equal((await request(panel.port, 'POST', '/sync/reorder/0', header.subarray(0, 10))).status, 200);
   const packets = Array.from({ length: 32 }, (_, i) => Buffer.from(`seq-${String(i + 2).padStart(2, '0')}|`));
   for (let i = 0; i < packets.length; i++) {
-    assert.equal((await request(panel.port, 'POST', `/xhttp/reorder/${i + 2}`, packets[i])).status, 200);
+    assert.equal((await request(panel.port, 'POST', `/sync/reorder/${i + 2}`, packets[i])).status, 200);
   }
-  assert.equal((await request(panel.port, 'POST', '/xhttp/reorder/34', Buffer.from('overflow'))).status, 503);
-  assert.equal((await timeout(request(panel.port, 'POST', '/xhttp/reorder/1', header.subarray(10)), 3000, 'missing sequence')).status, 200);
+  assert.equal((await request(panel.port, 'POST', '/sync/reorder/34', Buffer.from('overflow'))).status, 503);
+  assert.equal((await timeout(request(panel.port, 'POST', '/sync/reorder/1', header.subarray(10)), 3000, 'missing sequence')).status, 200);
   const res = await timeout(response, 3000, 'reordered downlink');
   t.after(() => res.destroy());
   const expected = Buffer.concat([Buffer.from([0, 0]), ...packets]);
@@ -261,19 +261,19 @@ test('global packet count bounds tiny requests and reserves the missing packet',
   const tiny = Buffer.from('x');
   for (let session = 0; session < 8; session++) {
     for (let seq = 1; seq <= 32; seq++) {
-      assert.equal((await request(panel.port, 'POST', `/xhttp/count-${session}/${seq}`, tiny)).status, 200);
+      assert.equal((await request(panel.port, 'POST', `/sync/count-${session}/${seq}`, tiny)).status, 200);
     }
   }
   let snapshot = JSON.parse((await request(panel.port, 'GET', '/api/health')).body);
   assert.equal(snapshot.memory_guard.xhttp_packet_buffer_count, 256);
   assert.equal(snapshot.memory_guard.xhttp_packet_buffer_bytes, 256);
-  assert.equal((await request(panel.port, 'POST', '/xhttp/count-overflow/1', tiny)).status, 503);
+  assert.equal((await request(panel.port, 'POST', '/sync/count-overflow/1', tiny)).status, 503);
 
   // Even at the global cap, sequence zero must enter and free the 32 queued
   // packets; otherwise an out-of-order burst can deadlock the entire budget.
-  assert.equal((await timeout(request(panel.port, 'POST', '/xhttp/count-0/0',
+  assert.equal((await timeout(request(panel.port, 'POST', '/sync/count-0/0',
     vlessHeader('target.test', target.address().port)), 3000, 'global reserved packet')).status, 200);
-  assert.equal((await request(panel.port, 'POST', '/xhttp/count-overflow/1', tiny)).status, 200);
+  assert.equal((await request(panel.port, 'POST', '/sync/count-overflow/1', tiny)).status, 200);
   snapshot = JSON.parse((await request(panel.port, 'GET', '/api/health')).body);
   assert.equal(snapshot.memory_guard.xhttp_packet_buffer_count, 225);
   assert.equal(snapshot.memory_guard.xhttp_packet_buffer_bytes, 225);
@@ -283,20 +283,20 @@ test('global packet count bounds tiny requests and reserves the missing packet',
 test('stalled packet bodies remain globally bounded and release their budget on close', async (t) => {
   const panel = await launchPanel(t, 128);
   const first = vlessHeader('never-dns.test', 443);
-  const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/xhttp/bounded' });
+  const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/sync/bounded' });
   get.on('error', () => {});
   t.after(() => get.destroy());
-  const pending = [request(panel.port, 'POST', '/xhttp/bounded/0', first)];
+  const pending = [request(panel.port, 'POST', '/sync/bounded/0', first)];
   pending[0].catch(() => {});
   await waitForQueuedBytes(panel.port, first.length);
   const packet = Buffer.alloc(1024 * 1024, 0x71);
   for (let seq = 1; seq <= 3; seq++) {
-    const post = request(panel.port, 'POST', `/xhttp/bounded/${seq}`, packet);
+    const post = request(panel.port, 'POST', `/sync/bounded/${seq}`, packet);
     post.catch(() => {});
     pending.push(post);
     await waitForQueuedBytes(panel.port, first.length + seq * packet.length);
   }
-  const overloaded = await timeout(request(panel.port, 'POST', '/xhttp/bounded/4', packet), 3000, 'bounded queue rejection');
+  const overloaded = await timeout(request(panel.port, 'POST', '/sync/bounded/4', packet), 3000, 'bounded queue rejection');
   assert.equal(overloaded.status, 503);
   const full = JSON.parse((await request(panel.port, 'GET', '/api/health')).body);
   assert.equal(full.transports.xhttp.packet_readers_active, 0);
@@ -328,7 +328,7 @@ test('the bounded body waiter queue does not block an eligible session', async (
   const slow = [];
   function addSlow(seq) {
     const req = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST',
-      path: `/xhttp/slow-waiters/${seq}`, headers: { 'content-length': 1024 } });
+      path: `/sync/slow-waiters/${seq}`, headers: { 'content-length': 1024 } });
     req.on('error', () => {});
     req.write('x');
     slow.push(req);
@@ -347,12 +347,12 @@ test('the bounded body waiter queue does not block an eligible session', async (
   for (let seq = 2; seq < 66; seq++) addSlow(seq);
   const full = await waitForReaders(2, 64);
   assert.equal(full.packet_reader_waiters_limit, 64);
-  assert.equal((await timeout(request(panel.port, 'POST', '/xhttp/slow-waiters/66', Buffer.alloc(0)),
+  assert.equal((await timeout(request(panel.port, 'POST', '/sync/slow-waiters/66', Buffer.alloc(0)),
     1500, 'global waiter cap')).status, 503);
   const downlink = openDownlink(panel.port, 'healthy-after-waiters');
   t.after(() => downlink.request.destroy());
   const payload = Buffer.from('healthy despite full global waiter queue');
-  assert.equal((await timeout(request(panel.port, 'POST', '/xhttp/healthy-after-waiters/0',
+  assert.equal((await timeout(request(panel.port, 'POST', '/sync/healthy-after-waiters/0',
     Buffer.concat([vlessHeader('target.test', target.address().port), payload])), 1500, 'other session')).status, 200);
   const response = await timeout(downlink.response, 1500, 'other session downlink');
   assert.deepEqual(await timeout(captureBytes(response, payload.length + 2), 1500, 'other session echo'),
@@ -378,7 +378,7 @@ test('body reader queue skips capped sessions without head-of-line blocking', as
   const partial = [];
   function add(session, seq) {
     const req = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST',
-      path: `/xhttp/${session}/${seq}`, headers: { 'content-length': 1024 } });
+      path: `/sync/${session}/${seq}`, headers: { 'content-length': 1024 } });
     req.on('error', () => {});
     req.write('x');
     partial.push(req);
@@ -403,7 +403,7 @@ test('body reader queue skips capped sessions without head-of-line blocking', as
   const downlink = openDownlink(panel.port, 'healthy-queued');
   t.after(() => downlink.request.destroy());
   const payload = Buffer.from('skip ineligible waiters');
-  const healthy = request(panel.port, 'POST', '/xhttp/healthy-queued/0',
+  const healthy = request(panel.port, 'POST', '/sync/healthy-queued/0',
     Buffer.concat([vlessHeader('target.test', target.address().port), payload]));
   healthy.catch(() => {});
   await waitForReaders(4, 3);
@@ -432,7 +432,7 @@ for (const [memoryMb, readers, perSession] of [[128, 4, 2], [1024, 32, 8]]) {
     const slow = [];
     for (let seq = 0; seq < readers; seq++) {
       const req = http.request({ host: '127.0.0.1', port: panel.port, method: 'POST',
-        path: `/xhttp/slow-bodies/${seq}`, headers: { 'content-length': 1024 } });
+        path: `/sync/slow-bodies/${seq}`, headers: { 'content-length': 1024 } });
       req.on('error', () => {});
       req.write('x'); // Do not complete the body until cleanup.
       slow.push(req);
@@ -448,7 +448,7 @@ for (const [memoryMb, readers, perSession] of [[128, 4, 2], [1024, 32, 8]]) {
     const response = openDownlink(panel.port, 'healthy-body');
     t.after(() => response.request.destroy());
     const marker = Buffer.from('a different upload is not stuck behind incomplete bodies');
-    const post = request(panel.port, 'POST', '/xhttp/healthy-body/0',
+    const post = request(panel.port, 'POST', '/sync/healthy-body/0',
       Buffer.concat([vlessHeader('target.test', target.address().port), marker]));
     post.catch(() => {});
     assert.equal((await timeout(post, 1500, 'healthy packet body')).status, 200);
@@ -484,24 +484,24 @@ for (const [memoryMb, readers, perSession] of [[128, 4, 2], [1024, 32, 8]]) {
     const first = vlessHeader('never-dns.test', 443);
     const small = Buffer.alloc(128, 0x6a);
     const slowPosts = [];
-    slowPosts.push(request(panel.port, 'POST', '/xhttp/stalled/0', first));
+    slowPosts.push(request(panel.port, 'POST', '/sync/stalled/0', first));
     slowPosts[0].catch(() => {});
     await waitForQueuedBytes(panel.port, first.length);
     for (let seq = 1; seq < readers; seq++) {
-      const promise = request(panel.port, 'POST', `/xhttp/stalled/${seq}`, small);
+      const promise = request(panel.port, 'POST', `/sync/stalled/${seq}`, small);
       promise.catch(() => {});
       slowPosts.push(promise);
     }
     await waitForQueuedBytes(panel.port, first.length + (readers - 1) * small.length);
 
     const response = new Promise((resolve, reject) => {
-      const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/xhttp/healthy' }, resolve);
+      const get = http.get({ host: '127.0.0.1', port: panel.port, path: '/sync/healthy' }, resolve);
       get.on('error', reject);
       t.after(() => get.destroy());
     });
     response.catch(() => {});
     const payload = Buffer.from('an unrelated session stays responsive');
-    const post = request(panel.port, 'POST', '/xhttp/healthy/0',
+    const post = request(panel.port, 'POST', '/sync/healthy/0',
       Buffer.concat([vlessHeader('target.test', target.address().port), payload]));
     post.catch(() => {});
     assert.equal((await timeout(post, 1500, `healthy POST, server logs: ${panel.logs()}`)).status, 200);
