@@ -56,12 +56,25 @@ test('build decryptor reproduces plaintext matching the blob SHA-256 header', ()
   JSON.parse(fs.readFileSync(path.join(outDir, 'package.json'), 'utf8'));
 });
 
-test('a wrong APP_BUILD_KEY fails closed instead of falling back', () => {
+test('a wrong APP_BUILD_KEY auto-falls back to the embedded candidate', () => {
+  // Auto resolution tries candidates in order (secret file > env >
+  // embedded). With embedded enabled (shipped default), a stale/wrong
+  // env key must not take the app down on any host - decryption succeeds
+  // via embedded. Secret-only mode (embedded disabled) still fails
+  // closed; that path is covered in test/vault-deep.test.js.
   const outDir = path.join(temp, 'out-wrong');
   const result = decrypt(outDir, path.join(ROOT, 'vault'), { APP_BUILD_KEY: '0'.repeat(64) });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /authentication failed/);
-  assert.equal(fs.existsSync(path.join(outDir, 'server.js')), false);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /key:embedded|key:env/);
+  const plaintext = fs.readFileSync(path.join(outDir, 'server.js'));
+  const blob = fs.readFileSync(path.join(ROOT, 'vault', 'server.js.enc'));
+  assert.deepEqual(crypto.createHash('sha256').update(plaintext).digest(), blob.subarray(62, 94));
+});
+
+test('a malformed APP_BUILD_KEY is skipped, embedded still works', () => {
+  const outDir = path.join(temp, 'out-malformed');
+  const result = decrypt(outDir, path.join(ROOT, 'vault'), { APP_BUILD_KEY: 'not-hex-at-all' });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('a tampered blob fails authentication', () => {

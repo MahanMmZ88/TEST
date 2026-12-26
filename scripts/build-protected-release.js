@@ -40,7 +40,15 @@ function resolvePlainRoot() {
   if (process.env.PLAIN_SOURCE_DIR) {
     return { dir: path.resolve(process.env.PLAIN_SOURCE_DIR), cleanup: null };
   }
-  if (fs.existsSync(path.join(ROOT, 'server.js'))) {
+  // Root server.js is normally the vault bootstrap stub - only treat the
+  // repo root as plaintext source when it holds the REAL application.
+  const rootServer = path.join(ROOT, 'server.js');
+  let rootIsReal = false;
+  try {
+    const { isBootstrapServer } = require('./auto-decrypt.cjs');
+    rootIsReal = fs.statSync(rootServer).size >= 4096 && !isBootstrapServer(rootServer);
+  } catch (_) {}
+  if (rootIsReal) {
     return { dir: ROOT, cleanup: null };
   }
   const vault = require('./vault-crypto.cjs');

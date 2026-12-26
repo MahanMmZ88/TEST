@@ -131,11 +131,14 @@ before(() => {
   temp = fs.mkdtempSync(path.join(os.tmpdir(), 'package-test-'));
   outputBase = path.join(temp, 'output');
   keyFile = path.join(temp, 'secrets', 'package.key');
-  // server.js / package.json are vault blobs in git (VAULT-README.md). When
-  // no local plaintext exists, decrypt them into a staging dir for the
-  // builder + expectations below. Local plaintext, when present (owner
-  // decrypted for editing), is used directly.
-  if (!fs.existsSync(path.join(ROOT, 'server.js'))) {
+  // Root server.js is the vault bootstrap stub in git (VAULT-README.md).
+  // When it is not the real plaintext app, decrypt the vault into a
+  // staging dir for the builder + expectations below. Local plaintext,
+  // when present (owner decrypted for editing), is used directly.
+  const rootServerHead = fs.existsSync(path.join(ROOT, 'server.js'))
+    ? fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').slice(0, 8192) : '';
+  const rootIsBootstrap = rootServerHead.includes('VAULT-BOOTSTRAP');
+  if (!fs.existsSync(path.join(ROOT, 'server.js')) || rootIsBootstrap) {
     plainRoot = path.join(temp, 'plain');
     const decrypted = spawnSync(process.execPath, [DECRYPTOR, '--out', plainRoot], {
       cwd: ROOT, encoding: 'utf8', timeout: 20000
