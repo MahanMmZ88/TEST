@@ -185,7 +185,7 @@ async function connectedWs(t, panel, targetPort, ip = '') {
 function openDownlink(port, sid) {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.get({ host: '127.0.0.1', port, path: `/xhttp/${sid}` }, resolve);
+    req = http.get({ host: '127.0.0.1', port, path: `/sync/${sid}` }, resolve);
     req.on('error', reject);
   });
   response.catch(() => {});
@@ -271,7 +271,7 @@ test('transport lifecycle stability', async (suite) => {
       const sid = `concurrent-${i}`;
       const get = openDownlink(panel.port, sid);
       t.after(get.destroy);
-      const status = await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, vlessHeader(port)), 3000, 'XHTTP init');
+      const status = await timeout(request('POST', panel.port, `/sync/${sid}/0`, vlessHeader(port)), 3000, 'XHTTP init');
       assert.equal(status, 200);
       const res = await timeout(get.response, 3000, 'XHTTP downlink');
       res.on('error', () => {});
@@ -286,7 +286,7 @@ test('transport lifecycle stability', async (suite) => {
     assert.equal(closed.length, 0, `closed ${closed.length} live streams\n${panel.logs()}`);
     for (const { sid, res } of streams) {
       const received = once(res, 'data');
-      assert.equal(await timeout(request('POST', panel.port, `/xhttp/${sid}/1`, Buffer.from('echo')), 3000, 'XHTTP packet'), 200);
+      assert.equal(await timeout(request('POST', panel.port, `/sync/${sid}/1`, Buffer.from('echo')), 3000, 'XHTTP packet'), 200);
       const [data] = await timeout(received, 3000, 'XHTTP echo after idle');
       assert.deepEqual(Buffer.from(data), Buffer.from('echo'));
     }
@@ -343,7 +343,7 @@ test('transport lifecycle stability', async (suite) => {
       const sid = 'quiet-established-xhttp';
       const get = openDownlink(panel.port, sid);
       t.after(get.destroy);
-      assert.equal(await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, vlessHeader(port)), 3000, 'quiet XHTTP init'), 200);
+      assert.equal(await timeout(request('POST', panel.port, `/sync/${sid}/0`, vlessHeader(port)), 3000, 'quiet XHTTP init'), 200);
       const res = await timeout(get.response, 3000, 'quiet XHTTP downlink');
       res.on('error', () => {});
       t.after(() => res.destroy());
@@ -352,7 +352,7 @@ test('transport lifecycle stability', async (suite) => {
       await delay(750);
       assert.equal(res.destroyed || res.readableEnded, false, panel.logs());
       const received = once(res, 'data');
-      assert.equal(await timeout(request('POST', panel.port, `/xhttp/${sid}/1`, Buffer.from('still-open')), 3000, 'quiet XHTTP packet'), 200);
+      assert.equal(await timeout(request('POST', panel.port, `/sync/${sid}/1`, Buffer.from('still-open')), 3000, 'quiet XHTTP packet'), 200);
       const [data] = await timeout(received, 3000, 'quiet XHTTP echo');
       assert.deepEqual(Buffer.from(data), Buffer.from('still-open'));
     });
@@ -405,7 +405,7 @@ test('transport lifecycle stability', async (suite) => {
     const port = await echoTarget(t);
     const replacement = openDownlink(panel.port, sid);
     t.after(replacement.destroy);
-    assert.equal(await timeout(request('POST', panel.port, `/xhttp/${sid}/0`, vlessHeader(port)), 3000, 'recreated XHTTP init'), 200);
+    assert.equal(await timeout(request('POST', panel.port, `/sync/${sid}/0`, vlessHeader(port)), 3000, 'recreated XHTTP init'), 200);
     const replacementRes = await timeout(replacement.response, 3000, 'recreated XHTTP downlink');
     t.after(() => replacementRes.destroy());
     const [header] = await timeout(once(replacementRes, 'data'), 3000, 'recreated XHTTP header');
@@ -459,7 +459,7 @@ test('transport lifecycle stability', async (suite) => {
     const sid = 'receive-only-udp';
     const get = openDownlink(panel.port, sid);
     t.after(get.destroy);
-    assert.equal(await timeout(request('POST', panel.port, `/xhttp/${sid}/0`,
+    assert.equal(await timeout(request('POST', panel.port, `/sync/${sid}/0`,
       Buffer.concat([vlessHeader(port, '198.18.0.9', 2), udpFrame(Buffer.from('start'))])), 3000, 'UDP XHTTP init'), 200);
     const res = await timeout(get.response, 3000, 'UDP XHTTP downlink');
     res.on('error', () => {});

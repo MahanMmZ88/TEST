@@ -6,10 +6,10 @@ release-output/
 .env
 .env.*
 !.env.example
-# Vault: root server.js/package.json are auto-bootstrap STUBS (tracked).
-# Real application code lives only in vault/*.enc. Plaintext materialized
-# locally for editing/testing (.vault-plain/) must never be committed;
-# re-encrypt with scripts/encrypt-sources.js to restore the stubs.
+# Root server.js/package.json are loader STUBS (tracked). Real sources
+# live only in store/*.enc. Plaintext materialized locally for
+# editing/testing (.vault-plain/) must never be committed; re-seal with
+# scripts/encrypt-sources.js to restore the stubs.
 .vault-plain/
 .decrypted/
 .build-secrets/

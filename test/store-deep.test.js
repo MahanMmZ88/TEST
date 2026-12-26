@@ -1,7 +1,7 @@
 'use strict';
 
 // Deep vault tests: blob structure, tamper matrix, AAD file binding,
-// stub<->lockfile agreement, auto-decrypt hook semantics (verify writes
+// stub<->lockfile agreement, prepare hook semantics (verify writes
 // nothing, missing blobs skip, materialize restores real files),
 // secret-only staging (correct/wrong/no key, secret-file precedence),
 // re-encryption freshness, and a real end-to-end boot of the bootstrap
@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
-const vaultCrypto = require(path.join(ROOT, 'scripts/vault-crypto.cjs'));
+const vaultCrypto = require(path.join(ROOT, 'scripts/core.cjs'));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let temp, plainDir;
 
@@ -37,10 +37,10 @@ function runNode(script, args, { cwd = ROOT, env = {} } = {}) {
 function copyRuntimeStaging(name) {
   const dir = path.join(temp, name);
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  fs.cpSync(path.join(ROOT, 'vault'), path.join(dir, 'vault'), { recursive: true });
-  for (const f of ['vault-crypto.cjs', 'auto-decrypt.cjs', 'decrypt-for-build.cjs',
-    'vault-embedded-key.cjs', 'vault-bootstrap-server.js', 'encrypt-sources.js',
-    'memory-guard.js', 'reality-bridge.js', 'ensure-deps.js']) {
+  fs.cpSync(path.join(ROOT, 'store'), path.join(dir, 'store'), { recursive: true });
+  for (const f of ['core.cjs', 'prepare.cjs', 'build-check.cjs',
+    'key-data.cjs', 'loader-template.js', 'encrypt-sources.js',
+    'memory-guard.js', 'channel.js', 'ensure-deps.js']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, 'scripts', f));
   }
   fs.cpSync(path.join(ROOT, 'public'), path.join(dir, 'public'), { recursive: true });
@@ -81,7 +81,7 @@ async function boot(cwd, envExtra) {
     cwd,
     env: cleanEnv({
       PORT: String(port), DB_PATH: path.join(temp, `db-${port}.json`),
-      NODE_ENV: 'production', REALITY_ENABLED: '0', MEMORY_GUARD: '0',
+      NODE_ENV: 'production', STREAM_ENABLED: '0', MEMORY_GUARD: '0',
       KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0', ...envExtra
     }),
     stdio: ['ignore', 'pipe', 'pipe']
@@ -117,9 +117,9 @@ async function stop(child) {
 }
 
 before(() => {
-  temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-deep-'));
+  temp = fs.mkdtempSync(path.join(os.tmpdir(), 'store-deep-'));
   plainDir = path.join(temp, 'plain');
-  const decrypted = runNode(path.join(ROOT, 'scripts/decrypt-for-build.cjs'), ['--out', plainDir]);
+  const decrypted = runNode(path.join(ROOT, 'scripts/build-check.cjs'), ['--out', plainDir]);
   assert.equal(decrypted.status, 0, decrypted.stderr);
 });
 
@@ -131,8 +131,8 @@ test('blob structure: header binding, sizes, no readable markers', () => {
   const markers = ['Mahan Panel', 'VLESS', 'REALITY', 'XHTTP', 'service-runtime',
     'cookie-parser', 'WebSocketServer', 'Subscription', 'express'];
   for (const def of vaultCrypto.FILES) {
-    const blob = fs.readFileSync(path.join(ROOT, 'vault', `${def.name}.enc`));
-    assert.equal(blob.subarray(0, 8).toString('ascii'), 'PMVAULT1');
+    const blob = fs.readFileSync(path.join(ROOT, 'store', `${def.name}.enc`));
+    assert.equal(blob.subarray(0, 8).toString('ascii'), 'RTSTORE1');
     assert.equal(blob.readUInt8(8), 1, 'version');
     assert.equal(blob.readUInt8(9), def.id, 'file id');
     const plaintext = fs.readFileSync(path.join(plainDir, def.name));
@@ -145,7 +145,7 @@ test('blob structure: header binding, sizes, no readable markers', () => {
 });
 
 test('tamper matrix: flipping any header/ciphertext region fails', () => {
-  const original = fs.readFileSync(path.join(ROOT, 'vault', 'server.js.enc'));
+  const original = fs.readFileSync(path.join(ROOT, 'store', 'server.js.enc'));
   const offsets = [0, 12, 30, 45, 60, 80, original.length - 1];
   offsets.forEach((offset, i) => {
     const vaultDir = path.join(temp, `tamper-${i}`);
@@ -153,9 +153,9 @@ test('tamper matrix: flipping any header/ciphertext region fails', () => {
     const blob = Buffer.from(original);
     blob[offset] ^= 1;
     fs.writeFileSync(path.join(vaultDir, 'server.js.enc'), blob);
-    fs.copyFileSync(path.join(ROOT, 'vault', 'package.json.enc'), path.join(vaultDir, 'package.json.enc'));
-    const result = runNode(path.join(ROOT, 'scripts/decrypt-for-build.cjs'),
-      ['--out', path.join(temp, `tamper-out-${i}`), '--vault', vaultDir, '--secret-file', path.join(temp, 'absent')]);
+    fs.copyFileSync(path.join(ROOT, 'store', 'package.json.enc'), path.join(vaultDir, 'package.json.enc'));
+    const result = runNode(path.join(ROOT, 'scripts/build-check.cjs'),
+      ['--out', path.join(temp, `tamper-out-${i}`), '--store', vaultDir, '--secret-file', path.join(temp, 'absent')]);
     assert.notEqual(result.status, 0, `offset ${offset} unexpectedly decrypted`);
     assert.equal(fs.existsSync(path.join(temp, `tamper-out-${i}`, 'server.js')), false);
   });
@@ -163,19 +163,19 @@ test('tamper matrix: flipping any header/ciphertext region fails', () => {
   const vaultDir = path.join(temp, 'tamper-trunc');
   fs.mkdirSync(vaultDir, { recursive: true });
   fs.writeFileSync(path.join(vaultDir, 'server.js.enc'), original.subarray(0, 200));
-  fs.copyFileSync(path.join(ROOT, 'vault', 'package.json.enc'), path.join(vaultDir, 'package.json.enc'));
-  const truncated = runNode(path.join(ROOT, 'scripts/decrypt-for-build.cjs'),
-    ['--out', path.join(temp, 'tamper-out-trunc'), '--vault', vaultDir, '--secret-file', path.join(temp, 'absent')]);
+  fs.copyFileSync(path.join(ROOT, 'store', 'package.json.enc'), path.join(vaultDir, 'package.json.enc'));
+  const truncated = runNode(path.join(ROOT, 'scripts/build-check.cjs'),
+    ['--out', path.join(temp, 'tamper-out-trunc'), '--store', vaultDir, '--secret-file', path.join(temp, 'absent')]);
   assert.notEqual(truncated.status, 0);
 });
 
 test('swapping blob filenames fails (AAD file binding)', () => {
   const vaultDir = path.join(temp, 'vault-swapped');
   fs.mkdirSync(vaultDir, { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'vault', 'server.js.enc'), path.join(vaultDir, 'package.json.enc'));
-  fs.copyFileSync(path.join(ROOT, 'vault', 'package.json.enc'), path.join(vaultDir, 'server.js.enc'));
-  const result = runNode(path.join(ROOT, 'scripts/decrypt-for-build.cjs'),
-    ['--out', path.join(temp, 'out-swapped'), '--vault', vaultDir, '--secret-file', path.join(temp, 'absent')]);
+  fs.copyFileSync(path.join(ROOT, 'store', 'server.js.enc'), path.join(vaultDir, 'package.json.enc'));
+  fs.copyFileSync(path.join(ROOT, 'store', 'package.json.enc'), path.join(vaultDir, 'server.js.enc'));
+  const result = runNode(path.join(ROOT, 'scripts/build-check.cjs'),
+    ['--out', path.join(temp, 'out-swapped'), '--store', vaultDir, '--secret-file', path.join(temp, 'absent')]);
   assert.notEqual(result.status, 0, result.stdout);
 });
 
@@ -188,7 +188,7 @@ test('stub package.json agrees with lockfile and real package; auto hooks presen
   assert.deepEqual(stub.dependencies, lock.packages[''].dependencies);
   assert.deepEqual(real.dependencies, stub.dependencies);
   for (const hook of ['preinstall', 'postinstall', 'prepare', 'prestart']) {
-    assert.match(stub.scripts[hook], /auto-decrypt\.cjs --if-needed/, hook);
+    assert.match(stub.scripts[hook], /prepare\.cjs --if-needed/, hook);
   }
   assert.equal(stub.scripts.start, 'node server.js');
   assert.equal(real.scripts.start, 'node server.js');
@@ -198,35 +198,35 @@ test('stub package.json agrees with lockfile and real package; auto hooks presen
 test('root server.js is a minimal bootstrap stub with no app markers', () => {
   const stub = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.ok(stub.length < 4096, `stub too large: ${stub.length}`);
-  assert.match(stub, /VAULT-BOOTSTRAP/);
-  assert.match(stub, /vault.*server\.js\.enc/);
+  assert.match(stub, /RT-LOADER/);
+  assert.match(stub, /store.*server\.js\.enc/);
   for (const marker of ['VLESS', 'Mahan', 'XHTTP', 'REALITY', 'Subscription']) {
     assert.equal(stub.includes(marker), false, `stub leaks "${marker}"`);
   }
 });
 
-test('auto-decrypt --if-needed verifies without writing; skips when blobs absent', () => {
+test('prepare --if-needed verifies without writing; skips when blobs absent', () => {
   const staging = copyRuntimeStaging('staging-if-needed');
-  const result = runNode(path.join(staging, 'scripts/auto-decrypt.cjs'), ['--if-needed'], { cwd: staging });
+  const result = runNode(path.join(staging, 'scripts/prepare.cjs'), ['--if-needed'], { cwd: staging });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /auto-decrypt OK/);
+  assert.match(result.stdout, /prepared OK/);
   const serverAfter = fs.readFileSync(path.join(staging, 'server.js'), 'utf8');
-  assert.match(serverAfter, /VAULT-BOOTSTRAP/, 'verify must not materialize plaintext');
+  assert.match(serverAfter, /RT-LOADER/, 'verify must not materialize plaintext');
   assert.ok(serverAfter.length < 4096);
   const stubPkg = JSON.parse(fs.readFileSync(path.join(staging, 'package.json'), 'utf8'));
   assert.ok(stubPkg.scripts.preinstall, 'stub package.json untouched by verify');
 
-  fs.rmSync(path.join(staging, 'vault'), { recursive: true, force: true });
-  const skipped = runNode(path.join(staging, 'scripts/auto-decrypt.cjs'), ['--if-needed'], { cwd: staging });
+  fs.rmSync(path.join(staging, 'store'), { recursive: true, force: true });
+  const skipped = runNode(path.join(staging, 'scripts/prepare.cjs'), ['--if-needed'], { cwd: staging });
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.match(skipped.stdout, /skipping/);
-  const strict = runNode(path.join(staging, 'scripts/auto-decrypt.cjs'), ['--verify'], { cwd: staging });
+  const strict = runNode(path.join(staging, 'scripts/prepare.cjs'), ['--verify'], { cwd: staging });
   assert.notEqual(strict.status, 0, '--verify must fail without blobs');
 });
 
-test('materialize restores real files; decrypt-for-build --verify writes nothing', () => {
+test('materialize restores real files; build-check --verify writes nothing', () => {
   const staging = copyRuntimeStaging('staging-materialize');
-  const result = runNode(path.join(staging, 'scripts/auto-decrypt.cjs'),
+  const result = runNode(path.join(staging, 'scripts/prepare.cjs'),
     ['--materialize', '--out', staging], { cwd: staging });
   assert.equal(result.status, 0, result.stderr);
   const realServer = fs.readFileSync(path.join(staging, 'server.js'), 'utf8');
@@ -234,13 +234,13 @@ test('materialize restores real files; decrypt-for-build --verify writes nothing
   assert.ok(realServer.length > 100000);
   assert.deepEqual(
     crypto.createHash('sha256').update(realServer).digest(),
-    fs.readFileSync(path.join(ROOT, 'vault', 'server.js.enc')).subarray(62, 94));
+    fs.readFileSync(path.join(ROOT, 'store', 'server.js.enc')).subarray(62, 94));
 
   const staging2 = copyRuntimeStaging('staging-verify-only');
-  const verified = runNode(path.join(staging2, 'scripts/decrypt-for-build.cjs'),
+  const verified = runNode(path.join(staging2, 'scripts/build-check.cjs'),
     ['--verify', '--secret-file', path.join(temp, 'absent')], { cwd: staging2 });
   assert.equal(verified.status, 0, verified.stderr);
-  assert.match(fs.readFileSync(path.join(staging2, 'server.js'), 'utf8'), /VAULT-BOOTSTRAP/);
+  assert.match(fs.readFileSync(path.join(staging2, 'server.js'), 'utf8'), /RT-LOADER/);
   assert.equal(fs.existsSync(path.join(staging2, '.decrypted')), false);
 });
 
@@ -249,20 +249,20 @@ test('secret-only staging: correct key passes; wrong/no key fail; secret file wi
   const wrongKey = testKey === '0'.repeat(64) ? '1'.repeat(64) : '0'.repeat(64);
   const stagingScripts = path.join(temp, 'secret-scripts');
   fs.mkdirSync(stagingScripts, { recursive: true });
-  for (const f of ['vault-crypto.cjs', 'auto-decrypt.cjs']) {
+  for (const f of ['core.cjs', 'prepare.cjs']) {
     fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(stagingScripts, f));
   }
-  const embeddedOut = path.join(stagingScripts, 'vault-embedded-key.cjs');
+  const embeddedOut = path.join(stagingScripts, 'key-data.cjs');
   const secretVault = path.join(temp, 'secret-vault');
   const encrypted = runNode(path.join(ROOT, 'scripts/encrypt-sources.js'), [
-    '--from', plainDir, '--vault-out', secretVault, '--embedded-out', embeddedOut,
+    '--from', plainDir, '--store-out', secretVault, '--embedded-out', embeddedOut,
     '--keep-plain', '--force', '--no-stubs'
   ], { env: { APP_BUILD_KEY: testKey } });
   assert.equal(encrypted.status, 0, encrypted.stderr);
   assert.match(fs.readFileSync(embeddedOut, 'utf8'), /enabled: false/);
 
-  const auto = path.join(stagingScripts, 'auto-decrypt.cjs');
-  const baseArgs = ['--verify', '--vault', secretVault, '--secret-file', path.join(temp, 'absent-secret')];
+  const auto = path.join(stagingScripts, 'prepare.cjs');
+  const baseArgs = ['--verify', '--store', secretVault, '--secret-file', path.join(temp, 'absent-secret')];
   const ok = runNode(auto, baseArgs, { cwd: temp, env: { APP_BUILD_KEY: testKey } });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /key:env:APP_BUILD_KEY/);
@@ -272,12 +272,12 @@ test('secret-only staging: correct key passes; wrong/no key fail; secret file wi
 
   const none = runNode(auto, baseArgs, { cwd: temp });
   assert.notEqual(none.status, 0, 'no key must fail in secret-only mode');
-  assert.match(none.stderr, /no vault key available/);
+  assert.match(none.stderr, /no store key available/);
 
   const secretFile = path.join(temp, 'secret.key');
   fs.writeFileSync(secretFile, `${testKey}\n`, { mode: 0o600 });
   const viaFile = runNode(auto,
-    ['--verify', '--vault', secretVault, '--secret-file', secretFile],
+    ['--verify', '--store', secretVault, '--secret-file', secretFile],
     { cwd: temp, env: { APP_BUILD_KEY: wrongKey } });
   assert.equal(viaFile.status, 0, viaFile.stderr);
   assert.match(viaFile.stdout, /key:secret-file/);
@@ -306,13 +306,13 @@ test('bootstrap stub boots the real app end-to-end with zero config', { timeout:
   children.push(app.child);
   const home = await request(app.port, 'GET', '/');
   assert.equal(home.status, 200);
-  assert.deepEqual(home.body, fs.readFileSync(path.join(ROOT, 'public/login.html')));
+  assert.deepEqual(home.body, fs.readFileSync(path.join(plainDir, 'public/login.html')));
   const login = await request(app.port, 'POST', '/api/login', { username: 'admin', password: 'admin' });
   assert.equal(login.status, 200);
   const cookie = login.headers['set-cookie'][0].split(';')[0];
   const panel = await request(app.port, 'GET', '/panel', undefined, { cookie });
   assert.equal(panel.status, 200);
-  assert.deepEqual(panel.body, fs.readFileSync(path.join(ROOT, 'public/dashboard.html')));
+  assert.deepEqual(panel.body, fs.readFileSync(path.join(plainDir, 'public/dashboard.html')));
   await stop(app.child);
 
   // A junk APP_BUILD_KEY in the host env must not break boot (auto-skip).

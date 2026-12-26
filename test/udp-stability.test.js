@@ -190,7 +190,7 @@ async function openFlow(t, panel, kind, targetPort, host) {
   if (kind === 'xhttp' || kind === 'mux-xhttp') {
     const sid = `udp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     let response;
-    const get = http.get({ host: '127.0.0.1', port: panel.port, path: `/xhttp/${sid}` }, (res) => {
+    const get = http.get({ host: '127.0.0.1', port: panel.port, path: `/sync/${sid}` }, (res) => {
       response = res;
       t.after(() => res.destroy());
       res.on('data', collector.receive);
@@ -204,12 +204,12 @@ async function openFlow(t, panel, kind, targetPort, host) {
     const initialBody = mux
       ? Buffer.concat([vlessHeader(0, '', 3), muxFrame(1, { host, port: targetPort })])
       : vlessHeader(targetPort, host, 2);
-    const initial = await request(panel.port, 'POST', `/xhttp/${sid}/0`, initialBody);
+    const initial = await request(panel.port, 'POST', `/sync/${sid}/0`, initialBody);
     assert.equal(initial.status, 200);
     let seq = 1;
     send = async (packets) => {
       const frames = packets.map((packet) => mux ? muxFrame(2, null, packet) : udpFrame(packet));
-      const result = await request(panel.port, 'POST', `/xhttp/${sid}/${seq++}`, Buffer.concat(frames));
+      const result = await request(panel.port, 'POST', `/sync/${sid}/${seq++}`, Buffer.concat(frames));
       assert.equal(result.status, 200);
     };
   } else {

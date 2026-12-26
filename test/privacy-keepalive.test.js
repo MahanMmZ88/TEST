@@ -99,7 +99,7 @@ async function launchPanel(t, overrides = {}) {
       path.join(ROOT, 'server.js')
     ], { cwd: ROOT, env: {
       ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', KEEPALIVE_URL: '', KEEPALIVE_AUTO_DETECT: '1',
+      STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', KEEPALIVE_URL: '', KEEPALIVE_AUTO_DETECT: '1',
       KEEPALIVE_USER_AGENT: '', KEEPALIVE_INTERVAL_MS: '', PANEL_TEST_KEEPALIVE_TICK_MS: '150',
       LOG_SENSITIVE_DETAILS: '0', PUBLIC_HEALTH_MINIMAL: '0', DEBUG_ACTIVE_CLIENTS: '0', ...overrides
     }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -193,13 +193,13 @@ async function wsSession(t, port, target) {
 }
 
 async function xhttpSession(t, port, target, sid = 'sensitive-session-id') {
-  const get = http.get({ host: '127.0.0.1', port, path: `/xhttp/${sid}` });
+  const get = http.get({ host: '127.0.0.1', port, path: `/sync/${sid}` });
   get.on('error', () => {});
   t.after(() => get.destroy());
   const response = once(get, 'response');
   response.catch(() => {});
   const initial = Buffer.from('xhttp-before');
-  const post = await request(port, 'POST', `/xhttp/${sid}/0`, { body: Buffer.concat([vlessHeader(target), initial]) });
+  const post = await request(port, 'POST', `/sync/${sid}/0`, { body: Buffer.concat([vlessHeader(target), initial]) });
   assert.equal(post.status, 200);
   const [res] = await timeout(response, 4000, 'XHTTP downlink');
   const read = buffered(res);
@@ -296,7 +296,7 @@ test('self-ping pause is authenticated, aborts pending pings, and leaves active 
   assert.deepEqual(await ws.read(afterWs.length), afterWs);
   assert.equal(ws.ws.readyState, WebSocket.OPEN);
   const afterXhttp = Buffer.from('xhttp-after');
-  assert.equal((await request(panel.port, 'POST', `/xhttp/${xhttp.sid}/1`, { body: afterXhttp })).status, 200);
+  assert.equal((await request(panel.port, 'POST', `/sync/${xhttp.sid}/1`, { body: afterXhttp })).status, 200);
   assert.deepEqual(await xhttp.read(afterXhttp.length), afterXhttp);
   assert.equal(xhttp.res.destroyed || xhttp.res.readableEnded, false);
 

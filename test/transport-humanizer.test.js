@@ -1,7 +1,7 @@
 'use strict';
 
 // Level-2 transport humanizer tests: slice/delay plans (unit), the
-// reality-bridge downstream forwarder, and end-to-end WS/XHTTP
+// channel downstream forwarder, and end-to-end WS/XHTTP
 // integrity with large payloads through the shaped downlink. UDP is
 // deliberately never shaped (datagram semantics); the existing
 // transports/udp suites cover its integrity.
@@ -17,7 +17,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const WebSocket = require('ws');
-const bridge = require(path.join(__dirname, '..', 'scripts/reality-bridge.js'));
+const bridge = require(path.join(__dirname, '..', 'scripts/channel.js'));
 
 const ROOT = path.join(__dirname, '..');
 const UUID = '11111111111111111111111111111111';
@@ -96,7 +96,7 @@ async function launchPanel(t, overrides = {}) {
     cwd: ROOT,
     env: {
       ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0', TRANSPORT_HUMANIZER_SEED: 'transport-test-seed',
+      STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', TRANSPORT_HUMANIZER_SEED: 'transport-test-seed',
       ...overrides
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -256,14 +256,14 @@ test('WS and XHTTP downlinks deliver large payloads intact under shaping', { tim
   ws.terminate();
 
   const sid = 'transport-humanizer-xhttp';
-  const get = http.get({ host: '127.0.0.1', port: panel.port, path: `/xhttp/${sid}` });
+  const get = http.get({ host: '127.0.0.1', port: panel.port, path: `/sync/${sid}` });
   get.on('error', () => {});
   t.after(() => get.destroy());
   const responsePromise = once(get, 'response');
   responsePromise.catch(() => {});
   const readXhttpPromise = responsePromise.then(([res]) => buffered(res));
   const xhttpPayload = pattern(64 * 1024);
-  const post = await httpRequest(panel.port, 'POST', `/xhttp/${sid}/0`,
+  const post = await httpRequest(panel.port, 'POST', `/sync/${sid}/0`,
     Buffer.concat([vlessHeader(target), xhttpPayload]));
   assert.equal(post.status, 200);
   const [res] = await timeout(responsePromise, 4000, 'XHTTP downlink');

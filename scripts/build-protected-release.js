@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Build an optional encrypted-at-rest release locally, before a host clones it.
-// The host still gets the key and decrypted application at runtime. This is not
-// a way to guarantee that the application's purpose cannot be identified.
+// Build an optional sealed release bundle locally.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -18,7 +16,7 @@ const MAX_UNPACKED_BYTES = 8 * 1024 * 1024;
 const INPUT_FILES = [
   'server.js',
   'scripts/memory-guard.js',
-  'scripts/reality-bridge.js',
+  'scripts/channel.js',
   'public/login.html',
   'public/dashboard.html'
 ];
@@ -30,35 +28,32 @@ function isWithin(parent, child) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-// server.js / package.json exist in git only as vault/*.enc (see
-// VAULT-README.md). Plaintext source root resolution:
-//   1. $PLAIN_SOURCE_DIR (e.g. a locally decrypted staging dir)
-//   2. repo root, when the owner decrypted there for local work
-//   3. a throwaway temp dir decrypted from vault/ right now
-//      (key via APP_BUILD_KEY secret/env or embedded shares)
+// Plaintext sources resolve from $PLAIN_SOURCE_DIR, a real repo-root
+// application file, or a throwaway temp dir unpacked from store/ now.
 function resolvePlainRoot() {
   if (process.env.PLAIN_SOURCE_DIR) {
     return { dir: path.resolve(process.env.PLAIN_SOURCE_DIR), cleanup: null };
   }
-  // Root server.js is normally the vault bootstrap stub - only treat the
-  // repo root as plaintext source when it holds the REAL application.
+  // Root server.js is normally the loader stub - only treat the repo
+  // root as plaintext source when it holds the REAL application.
   const rootServer = path.join(ROOT, 'server.js');
   let rootIsReal = false;
   try {
-    const { isBootstrapServer } = require('./auto-decrypt.cjs');
-    rootIsReal = fs.statSync(rootServer).size >= 4096 && !isBootstrapServer(rootServer);
+    const { isStub } = require('./prepare.cjs');
+    rootIsReal = fs.statSync(rootServer).size >= 4096 && !isStub(rootServer);
   } catch (_) {}
   if (rootIsReal) {
     return { dir: ROOT, cleanup: null };
   }
-  const vault = require('./vault-crypto.cjs');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-plain-'));
-  const master = vault.resolveMasterKey({});
+  const store = require('./core.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-'));
+  const master = store.resolveMasterKey({});
   try {
-    for (const def of vault.FILES) {
-      const blob = fs.readFileSync(path.join(ROOT, 'vault', `${def.name}.enc`));
-      const { plaintext } = vault.decryptBuffer(master, blob);
+    for (const def of store.FILES) {
+      const blob = fs.readFileSync(path.join(ROOT, 'store', `${def.name}.enc`));
+      const { plaintext } = store.decryptBuffer(master, blob);
       try {
+        fs.mkdirSync(path.dirname(path.join(dir, def.name)), { recursive: true });
         fs.writeFileSync(path.join(dir, def.name), plaintext, { mode: 0o600 });
       } finally {
         plaintext.fill(0);

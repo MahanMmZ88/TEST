@@ -2,8 +2,8 @@
 
 // Optional privileged, local-only end-to-end stress. The panel AND its Xray
 // child run in a cold, zero-swap cgroup; clients, target and cover stay outside.
-// Requires Linux cgroup v2, passwordless sudo, openssl and the pinned XRAY_BIN.
-// Never run against a production cgroup. REALITY_TEST_CGROUP_MIB defaults to 512.
+// Requires Linux cgroup v2, passwordless sudo, openssl and the pinned STREAM_BIN.
+// Never run against a production cgroup. STREAM_TEST_CGROUP_MIB defaults to 512.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -11,9 +11,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const sourceXray = process.env.XRAY_BIN || '/usr/local/bin/xray';
-const requested = Number(process.env.REALITY_TEST_CGROUP_MIB || 512);
-if (!Number.isInteger(requested) || requested < 256 || requested > 2048) throw new Error('REALITY_TEST_CGROUP_MIB must be 256..2048');
+const sourceXray = process.env.STREAM_BIN || '/usr/local/bin/xray';
+const requested = Number(process.env.STREAM_TEST_CGROUP_MIB || 512);
+if (!Number.isInteger(requested) || requested < 256 || requested > 2048) throw new Error('STREAM_TEST_CGROUP_MIB must be 256..2048');
 const group = `/sys/fs/cgroup/arena-reality-${process.pid}`;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-direct-cgroup-'));
 let created = false;
@@ -38,7 +38,7 @@ try {
   fs.chmodSync(xray, 0o755);
   try {
     const output = execFileSync(process.execPath, [path.join(__dirname, 'sidecar-direct-integration.js')], {
-      cwd: ROOT, env: { ...process.env, XRAY_BIN: xray, REALITY_TEST_CGROUP: group, REALITY_TEST_NODE: node },
+      cwd: ROOT, env: { ...process.env, STREAM_BIN: xray, STREAM_TEST_CGROUP: group, STREAM_TEST_NODE: node },
       encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024
     });
     process.stdout.write(output);

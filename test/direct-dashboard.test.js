@@ -8,7 +8,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'dashboard.html'), 'utf8');
+const _store = require(path.join(__dirname, '..', 'scripts', 'core.cjs'));
+const _master = _store.resolveMasterKey({});
+const html = _store.decryptBuffer(_master, fs.readFileSync(path.join(__dirname, '..', 'store', 'public', 'dashboard.html.enc'))).plaintext.toString('utf8');
+_master.fill(0);
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
 if (!script) throw new Error('dashboard script not found');
 const flush = () => new Promise((resolve) => setImmediate(resolve));

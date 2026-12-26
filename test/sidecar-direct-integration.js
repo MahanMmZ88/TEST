@@ -3,7 +3,7 @@
 // Optional, local end-to-end tests with the pinned real Xray executable and a
 // local TLS cover site. The main run uses a test-only cgroup snapshot fixture
 // for reproducible memory pressure; it is not a production capacity test.
-// Requires openssl and XRAY_BIN=/absolute/path/to/xray.
+// Requires openssl and STREAM_BIN=/absolute/path/to/xray.
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -18,14 +18,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const WebSocket = require('ws');
-const { XRAY_SHA256 } = require('../scripts/reality-bridge');
+const { BIN_SHA256 } = require('../scripts/channel');
 
 const ROOT = path.join(__dirname, '..');
-const XRAY = process.env.XRAY_BIN || '/usr/local/bin/xray';
+const XRAY = process.env.STREAM_BIN || '/usr/local/bin/xray';
 // Set only by the optional privileged stress wrapper. The traffic generator,
 // local cover site and clients stay outside this group.
-const CGROUP = process.env.REALITY_TEST_CGROUP || '';
-const PANEL_NODE = process.env.REALITY_TEST_NODE || process.execPath;
+const CGROUP = process.env.STREAM_TEST_CGROUP || '';
+const PANEL_NODE = process.env.STREAM_TEST_NODE || process.execPath;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const UUID = {
   normal: '11111111-1111-1111-1111-111111111111',
@@ -208,10 +208,10 @@ async function holdWs(panelPort, uuid, targetPort) {
 async function holdXhttp(panelPort, uuid, targetPort) {
   const session = crypto.randomBytes(6).toString('hex');
   const response = new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/xhttp/${session}` }, resolve);
+    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/sync/${session}` }, resolve);
     req.on('error', reject);
   });
-  const post = request(panelPort, 'POST', `/xhttp/${session}/0`, Buffer.concat([vlessHeader(uuid, targetPort), Buffer.from('before')]));
+  const post = request(panelPort, 'POST', `/sync/${session}/0`, Buffer.concat([vlessHeader(uuid, targetPort), Buffer.from('before')]));
   const res = await timeout(response, 5000, 'held XHTTP downlink');
   const reader = new Reader(res);
   assert.equal((await post).status, 200);
@@ -221,13 +221,13 @@ async function holdXhttp(panelPort, uuid, targetPort) {
 async function xhttpEcho(panelPort, uuid, targetPort) {
   const session = crypto.randomBytes(6).toString('hex');
   const response = new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/xhttp/${session}` }, resolve);
+    const req = http.get({ host: '127.0.0.1', port: panelPort, path: `/sync/${session}` }, resolve);
     req.on('error', reject);
   });
   const payload = Buffer.from('xhttp-still-works');
   // Headers may not flush until the session has data; start the POST before
   // waiting for the GET response rather than deadlocking the test itself.
-  const postPromise = request(panelPort, 'POST', `/xhttp/${session}/0`, Buffer.concat([vlessHeader(uuid, targetPort), payload]));
+  const postPromise = request(panelPort, 'POST', `/sync/${session}/0`, Buffer.concat([vlessHeader(uuid, targetPort), payload]));
   const res = await timeout(response, 4000, 'XHTTP downlink');
   const reader = new Reader(res);
   try {
@@ -261,7 +261,7 @@ async function waitFor(fn, label, ms = 8000) {
 
 async function run() {
   const binaryHash = crypto.createHash('sha256').update(fs.readFileSync(XRAY)).digest('hex');
-  assert.equal(binaryHash, XRAY_SHA256, 'test requires the pinned official Xray executable');
+  assert.equal(binaryHash, BIN_SHA256, 'test requires the pinned official Xray executable');
   const version = execFileSync(XRAY, ['version'], { encoding: 'utf8' }).split('\n')[0];
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-direct-test-'));
   const clients = new Set();
@@ -318,10 +318,10 @@ async function run() {
     const realityPort = await freePort();
     const panelEnv = { PORT: String(panelPort), DB_PATH: db, KEEPALIVE_ENABLED: '0', NODE_OPTIONS: '',
       MEMORY_LIMIT_MB: CGROUP ? '' : '1024', MEMORY_GUARD: '1', PANEL_TEST_MEMORY_SNAPSHOT: memoryFile,
-      REALITY_ENABLED: '1', REALITY_PORT: String(realityPort), REALITY_PUBLIC_HOST: 'localhost',
-      REALITY_PUBLIC_PORT: String(realityPort), REALITY_SNI: 'localhost', REALITY_TARGET_PORT: String(cover.address().port),
-      REALITY_PRIVATE_KEY: privateKey, REALITY_SHORT_ID: shortId, REALITY_ACK_DIRECT_SOURCE_IP: '1',
-      REALITY_ALLOW_PRIVATE_SOURCE: '1', REALITY_ALLOW_LOCAL_TARGET: '1', XRAY_BIN: XRAY,
+      STREAM_ENABLED: '1', STREAM_PORT: String(realityPort), STREAM_PUBLIC_HOST: 'localhost',
+      STREAM_PUBLIC_PORT: String(realityPort), STREAM_SNI: 'localhost', STREAM_TARGET_PORT: String(cover.address().port),
+      STREAM_PRIVATE_KEY: privateKey, STREAM_SHORT_ID: shortId, STREAM_ACK_DIRECT_SOURCE_IP: '1',
+      STREAM_ALLOW_PRIVATE_SOURCE: '1', STREAM_ALLOW_LOCAL_TARGET: '1', STREAM_BIN: XRAY,
       XRAY_BUF_SPLICE: 'enable', 'xray.buf.splice': 'enable' };
     const panelArgs = [...(CGROUP ? [] : ['--require', path.join(__dirname, 'helpers/mock-memory-guard.js')]),
       '--require', path.join(__dirname, 'helpers/loopback.js'), path.join(ROOT, 'server.js')];
@@ -583,7 +583,7 @@ async function run() {
     assert.ok(!failedConfig.body.toString().includes(privateKey));
     heldWs.ws.send('after');
     assert.equal((await timeout(heldWs.reader.read(5), 5000, 'existing WS after crash')).toString(), 'after');
-    assert.equal((await request(panelPort, 'POST', `/xhttp/${heldXhttp.session}/1`, Buffer.from('after'))).status, 200);
+    assert.equal((await request(panelPort, 'POST', `/sync/${heldXhttp.session}/1`, Buffer.from('after'))).status, 200);
     assert.equal((await timeout(heldXhttp.reader.read(5), 5000, 'existing XHTTP after crash')).toString(), 'after');
     heldWs.ws.terminate();
     heldXhttp.res.destroy();
@@ -604,7 +604,7 @@ async function run() {
         const auxPort = await freePort();
         const child = spawn(PANEL_NODE, args, { cwd: ROOT,
           env: { ...process.env, ...panelEnv, PORT: String(auxPort), DB_PATH: auxDb,
-            REALITY_PORT: String(rawPort), REALITY_PUBLIC_PORT: String(rawPort), ...extra },
+            STREAM_PORT: String(rawPort), STREAM_PUBLIC_PORT: String(rawPort), ...extra },
           stdio: ['ignore', 'pipe', 'pipe'] });
         auxiliaries.add(child);
         let logs = '';
@@ -625,7 +625,7 @@ async function run() {
       // The raw connection cap must reject new sockets without evicting an
       // established flow, and admit again when capacity is released.
       const capPort = await freePort();
-      const capped = await startAux(capPort, { REALITY_MAX_CONNECTIONS: '1' });
+      const capped = await startAux(capPort, { STREAM_MAX_CONNECTIONS: '1' });
       assert.equal((await capped.get()).status, 'ready', capped.logs());
       const capClient = await startClient({ destinationPort: capPort });
       const first = await socksConnect(capClient.port, 'target.test', targetPort);
@@ -677,7 +677,7 @@ async function run() {
       // A private/loopback peer is rejected unless the operator explicitly
       // allows it; this cannot identify a proxy with a public address.
       const protectedPort = await freePort();
-      const protectedPanel = await startAux(protectedPort, { REALITY_ALLOW_PRIVATE_SOURCE: '0', REALITY_PUBLIC_HOST: '127.0.0.1' });
+      const protectedPanel = await startAux(protectedPort, { STREAM_ALLOW_PRIVATE_SOURCE: '0', STREAM_PUBLIC_HOST: '127.0.0.1' });
       assert.equal((await protectedPanel.get()).status, 'ready', protectedPanel.logs());
       const privateClient = await startClient({ destinationPort: protectedPort });
       await expectRejected(privateClient.port, targetPort);

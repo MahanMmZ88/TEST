@@ -188,7 +188,7 @@ function vlessHeader(port) {
 function downlink(port, sid) {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.get({ host: '127.0.0.1', port, path: `/xhttp/${sid}` }, resolve);
+    req = http.get({ host: '127.0.0.1', port, path: `/sync/${sid}` }, resolve);
     req.on('error', reject);
   });
   response.catch(() => {});
@@ -242,11 +242,11 @@ test('memory diagnostics', async (suite) => {
     const closed = once(ws, 'close');
     ws.send(Buffer.alloc(19)); // invalid UUID; the complete header is rejected
     await timeout(closed, 3000, 'invalid WS close');
-    assert.equal((await request(panel.port, 'POST', '/xhttp/invalid/0', Buffer.alloc(19), {
+    assert.equal((await request(panel.port, 'POST', '/sync/invalid/0', Buffer.alloc(19), {
       'content-type': 'application/octet-stream', 'content-length': 19
     })).status, 500);
     const oversized = Buffer.alloc(4 * MB + 1);
-    assert.equal((await request(panel.port, 'POST', '/xhttp/oversized/0', oversized, {
+    assert.equal((await request(panel.port, 'POST', '/sync/oversized/0', oversized, {
       'content-type': 'application/octet-stream', 'content-length': oversized.length
     })).status, 413);
     const after = await health(panel.port);
@@ -263,7 +263,7 @@ test('memory diagnostics', async (suite) => {
   await suite.test('one pending XHTTP admission cannot retain unlimited HTTP requests', async (t) => {
     const panel = await launchPanel(t, { usedMb: 105, limitMb: 128 });
     const posts = Array.from({ length: 64 }, () =>
-      request(panel.port, 'POST', '/xhttp/shared-admission/1', Buffer.from('x'))
+      request(panel.port, 'POST', '/sync/shared-admission/1', Buffer.from('x'))
         .catch((error) => ({ error })));
     let snapshot;
     for (let i = 0; i < 100; i++) {
@@ -274,7 +274,7 @@ test('memory diagnostics', async (suite) => {
     assert.equal(snapshot.memory_guard.pending_xhttp_sessions, 1);
     assert.equal(snapshot.memory_guard.pending_xhttp_requests, 64);
     assert.equal(snapshot.memory_guard.pending_xhttp_requests_limit, 64);
-    const overflow = await timeout(request(panel.port, 'POST', '/xhttp/shared-admission/1', Buffer.from('x')),
+    const overflow = await timeout(request(panel.port, 'POST', '/sync/shared-admission/1', Buffer.from('x')),
       1000, 'admission request cap');
     assert.equal(overflow.status, 503);
     panel.setUsage(60);
@@ -394,7 +394,7 @@ test('memory diagnostics', async (suite) => {
     const sid = 'pressure-existing-session';
     const get = downlink(panel.port, sid);
     t.after(get.destroy);
-    const post = await request(panel.port, 'POST', `/xhttp/${sid}/0`, Buffer.concat([vlessHeader(port), before]));
+    const post = await request(panel.port, 'POST', `/sync/${sid}/0`, Buffer.concat([vlessHeader(port), before]));
     assert.equal(post.status, 200);
     const res = await timeout(get.response, 3000, 'XHTTP before pressure');
     t.after(() => res.destroy());
@@ -410,9 +410,9 @@ test('memory diagnostics', async (suite) => {
     }
     assert.equal(current.memory_guard.state, 'hard');
     assert.equal(await websocketUpgradeStatus(panel.port), 503);
-    assert.equal((await request(panel.port, 'GET', '/xhttp/new-pressure-session')).status, 503);
+    assert.equal((await request(panel.port, 'GET', '/sync/new-pressure-session')).status, 503);
     ws.send(after);
-    assert.equal((await request(panel.port, 'POST', `/xhttp/${sid}/1`, after)).status, 200);
+    assert.equal((await request(panel.port, 'POST', `/sync/${sid}/1`, after)).status, 200);
     assert.deepEqual(await timeout(wsBytes(expectedAll.length), 3000, 'WS echo during pressure'), expectedAll);
     assert.deepEqual(await timeout(xhttpBytes(expectedAll.length), 3000, 'XHTTP echo during pressure'), expectedAll);
     assert.equal(ws.readyState, WebSocket.OPEN);
@@ -437,7 +437,7 @@ test('memory diagnostics', async (suite) => {
     assert.equal(current.memory_guard.hard_ratio, 0.78);
     const rejectedBefore = current.memory_guard.rejected_new_connections;
     assert.equal(await websocketUpgradeStatus(panel.port), 503);
-    assert.equal((await request(panel.port, 'GET', '/xhttp/new-session')).status, 503);
+    assert.equal((await request(panel.port, 'GET', '/sync/new-session')).status, 503);
     const rejectedAfter = (await health(panel.port)).memory_guard.rejected_new_connections;
     assert.equal(rejectedAfter, rejectedBefore + 2);
     assert.equal(ws.readyState, WebSocket.OPEN, 'existing WebSocket remains connected');

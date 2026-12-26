@@ -1,55 +1,30 @@
 #!/usr/bin/env node
 'use strict';
 
-// Owner tool: encrypt real server.js + package.json into vault/<name>.enc,
-// then (re)write the auto-bootstrapping stubs at the repo root:
-//
-//   server.js    <- scripts/vault-bootstrap-server.js (decrypts in memory)
-//   package.json <- minimal stub generated below (deps identical to the
-//                   real package.json + lockfile; npm lifecycle hooks run
-//                   scripts/auto-decrypt.cjs automatically on every host)
-//
-// After this tool runs, ANY host works with zero operator action:
-// `npm ci`, `npm run build`, `npm start`, Docker, Nixpacks, or a bare
-// `node server.js` all verify/decrypt the vault automatically.
-//
-// Key modes (pick exactly one):
-//   --generate-embedded   Fresh random master key split into XOR shares
-//                         (scripts/vault-embedded-key.cjs). Zero-setup
-//                         everywhere. OBFUSCATION ONLY - anyone who can
-//                         run the app/builder recovers the plaintext.
-//   APP_BUILD_KEY=<64hex> Encrypt with env key. Embedded DISABLED
-//                         (secret-only) unless --embedded also passed.
-//                         Hosts then need APP_BUILD_KEY in their env /
-//                         GitHub secret; the bootstrap still tries it
-//                         automatically, no script invocation needed.
-//
-// Usage:
-//   node scripts/encrypt-sources.js --generate-embedded [--force] [--from DIR]
-//   APP_BUILD_KEY=... node scripts/encrypt-sources.js [--keep-plain] [--from DIR]
-//   node scripts/auto-decrypt.cjs --materialize --out .vault-plain   # edit source
-//
-// Safety: refuses plaintext tracked by git without --force, self-verifies
-// every blob, writes stubs last, deletes plaintext inputs by default.
+// Owner tool: seal plaintext sources into store/<name>.enc and
+// (re)write the auto-loading stubs at the repo root. Key modes:
+// --generate-embedded (key-data.cjs shares) or APP_BUILD_KEY env.
+// Safety: refuses tracked plaintext without --force, self-verifies
+// every blob, writes stubs last, deletes plaintext by default.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { FILES, encryptBuffer, decryptBuffer, parseHexKey } = require('./vault-crypto.cjs');
-const { isBootstrapServer } = require('./auto-decrypt.cjs');
+const { FILES, encryptBuffer, decryptBuffer, parseHexKey } = require('./core.cjs');
+const { isStub } = require('./prepare.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 
 function parseArgs(argv) {
   const args = {
-    from: null, vaultOut: null, embeddedOut: null, keepPlain: false, force: false,
+    from: null, storeOut: null, embeddedOut: null, keepPlain: false, force: false,
     generateEmbedded: false, embedded: false, secretOnly: false, writeStubs: null
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--from') args.from = argv[++i];
-    else if (arg === '--vault-out') args.vaultOut = argv[++i];
+    else if (arg === '--store-out') args.storeOut = argv[++i];
     else if (arg === '--embedded-out') args.embeddedOut = argv[++i];
     else if (arg === '--keep-plain') args.keepPlain = true;
     else if (arg === '--force') args.force = true;
@@ -68,7 +43,7 @@ function isRealServerFile(filePath) {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size < 4096) return false;
-    return !isBootstrapServer(filePath);
+    return !isStub(filePath);
   } catch (_) {
     return false;
   }
@@ -83,7 +58,7 @@ function trackedRealGuard(force) {
     throw new Error(
       'repo-root server.js is REAL plaintext and tracked by git. Encrypt+stub first ' +
       'with --force in a dedicated commit, or move plaintext to .vault-plain/. ' +
-      'NOTE: git history still contains old plaintext - see VAULT-README.md.'
+      'NOTE: git history still contains old plaintext - see OPERATIONS.md.'
     );
   }
 }
@@ -102,7 +77,7 @@ function buildStubPackage(realPkg) {
       throw new Error(`package name mismatch: package.json=${realPkg.name} lock=${lock.name}`);
     }
   }
-  const auto = 'node scripts/auto-decrypt.cjs --if-needed';
+  const auto = 'node scripts/prepare.cjs --if-needed';
   return {
     name: realPkg.name || 'service-runtime',
     version: realPkg.version || '0.0.0',
@@ -115,13 +90,13 @@ function buildStubPackage(realPkg) {
       prestart: `${auto} && node scripts/ensure-deps.js`,
       start: 'node server.js',
       dev: 'node server.js',
-      build: `${auto} && node scripts/ensure-deps.js && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/reality-bridge.js`,
-      check: `${auto} && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/reality-bridge.js && node --check scripts/build-protected-release.js && node --check scripts/release-bootstrap.cjs && node --check scripts/vault-crypto.cjs && node --check scripts/auto-decrypt.cjs && node --check scripts/decrypt-for-build.cjs`,
+      build: `${auto} && node scripts/ensure-deps.js && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js`,
+      check: `${auto} && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js && node --check scripts/build-protected-release.js && node --check scripts/release-bootstrap.cjs && node --check scripts/core.cjs && node --check scripts/prepare.cjs && node --check scripts/build-check.cjs`,
       test: `${auto} && node --test test/*.test.js`,
       'package:protected': `${auto} && node scripts/build-protected-release.js`,
-      'vault:verify': 'node scripts/auto-decrypt.cjs --verify',
-      'vault:decrypt': 'node scripts/auto-decrypt.cjs --materialize --out .vault-plain',
-      'vault:encrypt': 'node scripts/encrypt-sources.js --from .vault-plain'
+      'verify': 'node scripts/prepare.cjs --verify',
+      'unpack': 'node scripts/prepare.cjs --materialize --out .vault-plain',
+      'seal': 'node scripts/encrypt-sources.js --from .vault-plain'
     },
     engines: realPkg.engines || { node: '>=20.3.0' },
     dependencies: realPkg.dependencies || {}
@@ -129,11 +104,11 @@ function buildStubPackage(realPkg) {
 }
 
 function writeStubs(realPkg) {
-  const bootstrapTemplate = path.join(__dirname, 'vault-bootstrap-server.js');
+  const bootstrapTemplate = path.join(__dirname, 'loader-template.js');
   fs.copyFileSync(bootstrapTemplate, path.join(ROOT, 'server.js'));
   const stub = buildStubPackage(realPkg);
   fs.writeFileSync(path.join(ROOT, 'package.json'), `${JSON.stringify(stub, null, 2)}\n`, { mode: 0o644 });
-  console.log('[vault] wrote auto-bootstrap stubs: server.js + package.json');
+  console.log('[core] wrote loader stubs: server.js + package.json');
 }
 
 function makeEmbeddedKeyFile(master, embeddedOut) {
@@ -158,10 +133,10 @@ function makeEmbeddedKeyFile(master, embeddedOut) {
   }
   const body =
     `'use strict';\n// GENERATED by scripts/encrypt-sources.js - do not edit by hand.\n` +
-    `// XOR shares of the vault master key, shuffled among decoy arrays.\n` +
+    `// XOR shares of the master key, shuffled among decoy arrays.\n` +
     `// WARNING: this is obfuscation only. Anyone who can run the app\n` +
     `// or builder can recover the plaintext. For real secrecy use\n` +
-    `// secret-only mode (APP_BUILD_KEY host/GitHub secret) - see VAULT-README.md.\n` +
+    `// secret-only mode (APP_BUILD_KEY host/GitHub secret) - see OPERATIONS.md.\n` +
     `module.exports = {\n  enabled: true,\n` +
     `  shares: ${JSON.stringify(pool)},\n` +
     `  indices: ${JSON.stringify(indices)}\n};\n`;
@@ -179,7 +154,7 @@ function makeEmbeddedKeyFile(master, embeddedOut) {
 function writeSecretOnlyStub(embeddedOut) {
   fs.writeFileSync(embeddedOut,
     `'use strict';\n// GENERATED: secret-only mode. The build key comes exclusively from\n` +
-    `// the APP_BUILD_KEY host/GitHub secret. See VAULT-README.md.\n` +
+    `// the APP_BUILD_KEY host/GitHub secret. See OPERATIONS.md.\n` +
     `module.exports = { enabled: false };\n`, { mode: 0o644 });
 }
 
@@ -190,7 +165,7 @@ function resolveFromDir(args) {
   if (isRealServerFile(path.join(ROOT, 'server.js'))) return ROOT;
   throw new Error(
     'no real plaintext found. Materialize it first: ' +
-    'node scripts/auto-decrypt.cjs --materialize --out .vault-plain'
+    'node scripts/prepare.cjs --materialize --out .vault-plain'
   );
 }
 
@@ -204,9 +179,9 @@ function main() {
   if (args.secretOnly && args.embedded) throw new Error('--secret-only and --embedded are mutually exclusive');
 
   const fromDir = resolveFromDir(args);
-  const vaultOut = args.vaultOut ? path.resolve(args.vaultOut) : path.join(ROOT, 'vault');
-  const embeddedOut = args.embeddedOut ? path.resolve(args.embeddedOut) : path.join(__dirname, 'vault-embedded-key.cjs');
-  const writeStubsFlag = args.writeStubs !== null ? args.writeStubs : vaultOut === path.join(ROOT, 'vault');
+  const storeOut = args.storeOut ? path.resolve(args.storeOut) : path.join(ROOT, 'store');
+  const embeddedOut = args.embeddedOut ? path.resolve(args.embeddedOut) : path.join(__dirname, 'key-data.cjs');
+  const writeStubsFlag = args.writeStubs !== null ? args.writeStubs : storeOut === path.join(ROOT, 'store');
 
   trackedRealGuard(args.force);
 
@@ -225,7 +200,7 @@ function main() {
   }
 
   try {
-    fs.mkdirSync(vaultOut, { recursive: true });
+    fs.mkdirSync(storeOut, { recursive: true });
     const inputs = [];
     let realPkg = null;
     for (const def of FILES) {
@@ -247,35 +222,36 @@ function main() {
 
     for (const { def, plaintext } of inputs) {
       const blob = encryptBuffer(master, def.id, plaintext);
-      const outPath = path.join(vaultOut, `${def.name}.enc`);
+      const outPath = path.join(storeOut, `${def.name}.enc`);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, blob, { mode: 0o644 });
       const roundTrip = decryptBuffer(master, blob);
       if (!roundTrip.plaintext.equals(plaintext)) throw new Error(`self-test failed for ${def.name}`);
       roundTrip.plaintext.fill(0);
-      console.log(`[vault] encrypted ${def.name} -> ${path.relative(ROOT, outPath) || outPath} (${blob.length} bytes)`);
+      console.log(`[core] encrypted ${def.name} -> ${path.relative(ROOT, outPath) || outPath} (${blob.length} bytes)`);
     }
 
     if (embeddedEnabled) makeEmbeddedKeyFile(master, embeddedOut);
     else writeSecretOnlyStub(embeddedOut);
-    console.log(`[vault] embedded key: ${embeddedEnabled ? 'ENABLED (obfuscation only)' : 'DISABLED (secret-only)'}`);
+    console.log(`[core] embedded key: ${embeddedEnabled ? 'ENABLED (obfuscation only)' : 'DISABLED (secret-only)'}`);
 
     if (!args.keepPlain) {
       for (const { plainPath } of inputs) {
         fs.unlinkSync(plainPath);
-        console.log(`[vault] deleted plaintext ${path.relative(ROOT, plainPath) || plainPath}`);
+        console.log(`[core] deleted plaintext ${path.relative(ROOT, plainPath) || plainPath}`);
       }
     } else {
-      console.log('[vault] --keep-plain: plaintext inputs left in place (keep them gitignored!)');
+      console.log('[core] --keep-plain: plaintext inputs left in place (keep them gitignored!)');
     }
 
     if (writeStubsFlag) {
       if (args.keepPlain && fromDir === ROOT) {
-        console.log('[vault] WARNING: --keep-plain with --from ROOT: stubs NOT written (would overwrite kept plaintext)');
+        console.log('[core] WARNING: --keep-plain with --from ROOT: stubs NOT written (would overwrite kept plaintext)');
       } else {
         writeStubs(realPkg);
       }
     }
-    console.log('[vault] done. Every host now auto-decrypts with zero operator action.');
+    console.log('[core] done. Every host now auto-prepares with zero operator action.');
   } finally {
     if (master) master.fill(0);
   }
@@ -284,6 +260,6 @@ function main() {
 try {
   main();
 } catch (err) {
-  console.error(`[vault] ${err && err.message ? err.message : 'encryption failed'}`);
+  console.error(`[core] ${err && err.message ? err.message : 'encryption failed'}`);
   process.exitCode = 1;
 }

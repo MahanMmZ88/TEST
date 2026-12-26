@@ -19,7 +19,7 @@ const net = require('node:net');
 const dgram = require('node:dgram');
 const os = require('node:os');
 const path = require('node:path');
-const bridge = require(path.join(__dirname, '..', 'scripts/reality-bridge.js'));
+const bridge = require(path.join(__dirname, '..', 'scripts/channel.js'));
 
 const ROOT = path.join(__dirname, '..');
 const UUID = '11111111111111111111111111111111';
@@ -104,7 +104,7 @@ async function launchPanel(t, overrides = {}) {
     cwd: ROOT,
     env: {
       ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
-      REALITY_ENABLED: '0', KEEPALIVE_ENABLED: '0',
+      STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0',
       ...overrides
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -363,9 +363,9 @@ test('BLAKE3 vectors match independent Python-generated values', () => {
 
 test('REALITY auto-generates keypair and shortId when env omits them', () => {
   const base = {
-    REALITY_ENABLED: '1', REALITY_PORT: '8443', REALITY_PUBLIC_PORT: '443',
-    REALITY_PUBLIC_HOST: 'edge.example.com', REALITY_SNI: 'cover.example.com',
-    REALITY_ACK_DIRECT_SOURCE_IP: '1', XRAY_BIN: '/opt/xray'
+    STREAM_ENABLED: '1', STREAM_PORT: '8443', STREAM_PUBLIC_PORT: '443',
+    STREAM_PUBLIC_HOST: 'edge.example.com', STREAM_SNI: 'cover.example.com',
+    STREAM_ACK_DIRECT_SOURCE_IP: '1', STREAM_BIN: '/opt/xray'
   };
   const config = bridge.readConfig(base, 3000);
   assert.match(config.shortId, /^[0-9a-f]{16}$/);
@@ -378,15 +378,15 @@ test('REALITY auto-generates keypair and shortId when env omits them', () => {
   assert.equal(url.searchParams.get('sid'), config.shortId);
   assert.equal(link.includes(config.privateKey), false);
   // Malformed explicit material still fails closed.
-  assert.throws(() => bridge.readConfig({ ...base, REALITY_SHORT_ID: 'zz' }, 3000),
+  assert.throws(() => bridge.readConfig({ ...base, STREAM_SHORT_ID: 'zz' }, 3000),
     (err) => err.code === 'invalid_short_id');
-  assert.throws(() => bridge.readConfig({ ...base, REALITY_PRIVATE_KEY: 'bad' }, 3000),
+  assert.throws(() => bridge.readConfig({ ...base, STREAM_PRIVATE_KEY: 'bad' }, 3000),
     (err) => err.code === 'invalid_private_key');
 });
 
 test('SS2022 TCP tunnels payloads intact and rejects replay/wrong PSK', { timeout: 40000 }, async (t) => {
   const ssPort = await freePort();
-  const panel = await launchPanel(t, { SS2022_PORT: String(ssPort) });
+  const panel = await launchPanel(t, { ENC_PORT: String(ssPort) });
   const target = await echoTarget(t);
   const cookie = await login(panel.port);
 
@@ -452,7 +452,7 @@ test('SS2022 TCP tunnels payloads intact and rejects replay/wrong PSK', { timeou
 
 test('SS2022 UDP relays datagrams and drops replays', { timeout: 30000 }, async (t) => {
   const ssPort = await freePort();
-  const panel = await launchPanel(t, { SS2022_PORT: String(ssPort) });
+  const panel = await launchPanel(t, { ENC_PORT: String(ssPort) });
   const target = await udpEchoTarget(t);
   const cookie = await login(panel.port);
   const cfg = await apiJson(panel.port, `/api/users/${USER_ID}/config/ss2022`, cookie);
@@ -537,7 +537,7 @@ test('built-in TLS termination serves HTTPS with HSTS', { timeout: 40000 }, asyn
 
   const ssPort = await freePort();
   const panel = await launchPanel(t, {
-    TLS_CERT_PATH: certPath, TLS_KEY_PATH: keyPath, SS2022_PORT: String(ssPort)
+    TLS_CERT_PATH: certPath, TLS_KEY_PATH: keyPath, ENC_PORT: String(ssPort)
   });
   const health = await httpRequest(panel.port, 'GET', '/health', null, {}, true);
   assert.equal(health.status, 200);
