@@ -13,3 +13,5 @@ db.json
 *.log
 release-output
 .release-secrets
+test
+.github

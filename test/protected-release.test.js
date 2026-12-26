@@ -167,10 +167,15 @@ test('export contains an authenticated encrypted payload, not source, database, 
   for (const name of names) assert.equal(fs.readFileSync(path.join(output, name)).includes(Buffer.from(key)), false);
   const archive = decode(bundle);
   assert.deepEqual(archive.files.map((file) => file.path), [
-    'server.js', 'scripts/memory-guard.js', 'scripts/channel.js', 'public/login.html', 'public/dashboard.html'
+    'server.js', 'scripts/memory-guard.js', 'scripts/channel.js', 'scripts/core.cjs',
+    'scripts/key-data.cjs', 'store/scripts/channel.js.enc', 'public/login.html', 'public/dashboard.html'
   ]);
   for (const file of archive.files) {
-    const base = (file.path === 'server.js' || file.path.startsWith('public/')) ? plainRoot : ROOT;
+    if (file.path.endsWith('.enc')) {
+      assert.ok(Buffer.from(file.data, 'base64').equals(fs.readFileSync(path.join(ROOT, file.path))));
+      continue;
+    }
+    const base = (file.path === 'server.js' || file.path.startsWith('public/') || file.path === 'scripts/channel.js') ? plainRoot : ROOT;
     let expected = fs.readFileSync(path.join(base, file.path), 'utf8');
     if (file.path === 'server.js') {
       expected = expected.replace('const SEED_DB_PATH = path.join(__dirname, DB_FILE_NAME);',
