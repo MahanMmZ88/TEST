@@ -524,6 +524,7 @@
             <div class="backup-card" style="margin-top:14px">
                 <h4>Optional self-ping</h4>
                 <p id="keepaliveStatus" aria-live="polite">Checking…</p>
+                <p id="trafficSecurityStatus" aria-live="polite">Checking encryption…</p>
                 <p>Pausing can let an idle service sleep. The change affects one process only and resets on restart; requests may reach different replicas. It does not conceal the workload.</p>
                 <button class="btn-gold" id="keepaliveToggle" onclick="toggleKeepalive()" disabled>Checking…</button>
             </div>
@@ -543,12 +544,14 @@
             <button class="qr-tab active" id="qrTabXhttp" onclick="setQrTab('xhttp')">HTTP</button>
             <button class="qr-tab" id="qrTabWs" onclick="setQrTab('ws')">WebSocket</button>
             <button class="qr-tab" id="qrTabReality" onclick="setQrTab('reality')" hidden>Direct</button>
+            <button class="qr-tab" id="qrTabSs2022" onclick="setQrTab('ss2022')" hidden>SS2022</button>
             <button class="qr-tab" id="qrTabSub" onclick="setQrTab('sub')">Subscription</button>
         </div>
         <div class="qr-single">
             <div class="qr-box"><img id="qrMainImg" alt="QR Code"></div>
             <button class="action-btn copy" id="qrCopyBtn" style="justify-content:center;padding:12px 18px" onclick="copyQrLink(currentQrType)">Copy HTTP</button>
             <p id="qrRealityInfo" style="color:#aaa;font-size:12px;text-align:center" hidden>Direct TCP channel. Do not enable flow control.</p>
+            <p id="qrSs2022Info" style="color:#aaa;font-size:12px;text-align:center" hidden>Shadowsocks 2022 AEAD-encrypted channel with a per-user key.</p>
         </div>
         <div class="modal-actions">
             <button class="btn-cancel" onclick="closeQrModal()">Close</button>
@@ -624,6 +627,7 @@
     var currentQrUserId = '';
     var currentQrType = 'xhttp';
     var currentRealityLink = '';
+    var currentSs2022Link = '';
     var qrRequestGeneration = 0;
     var activityLog = [];
     var currentClientFilter = 'all';
@@ -1227,6 +1231,20 @@
         document.getElementById('keepaliveStatus').textContent =
             (data.enabled ? 'Enabled' : 'Paused') + ' · ' + count + ' attempts · ' + source +
             (data.humanizer_mode ? ' · ' + data.humanizer_mode + ' humanizer' : '');
+        var trafficEl = document.getElementById('trafficSecurityStatus');
+        if (trafficEl) {
+            var parts = [];
+            if (data.tls_terminated) parts.push('HTTPS (built-in TLS)');
+            else if (data.tls_seen) parts.push('HTTPS (host TLS)');
+            if (data.ss2022_ready) parts.push('SS2022 encrypted :' + data.ss2022_port);
+            if (data.traffic_encrypted) {
+                trafficEl.textContent = 'Traffic encryption: active (' + parts.join(' · ') + ')';
+                trafficEl.style.color = '';
+            } else {
+                trafficEl.textContent = 'Warning: panel traffic is not encrypted (no HTTPS detected). Put the panel behind HTTPS or use an encrypted transport.';
+                trafficEl.style.color = '#fca5a5';
+            }
+        }
         var button = document.getElementById('keepaliveToggle');
         button.textContent = data.enabled ? 'Pause self-ping' : 'Resume self-ping';
         button.disabled = false;
@@ -1291,7 +1309,9 @@
             if (!res.ok) throw new Error('health unavailable');
             var health = await res.json();
             var reality = health.transports && health.transports.reality;
-            el.textContent = reality ? reality.status + (reality.reason ? ' (' + reality.reason + ')' : '') : 'unavailable';
+            var ss2022 = health.transports && health.transports.ss2022;
+            el.textContent = (reality ? reality.status + (reality.reason ? ' (' + reality.reason + ')' : '') : 'unavailable') +
+                (ss2022 ? ' · SS2022 ' + (ss2022.ready ? 'ready :' + ss2022.port : 'off') : '');
         } catch (e) { el.textContent = 'unavailable'; }
     }
 
@@ -1333,6 +1353,17 @@
         }
     }
 
+    async function loadSs2022Qr(id, generation) {
+        try {
+            var res = await fetch('/api/users/' + encodeURIComponent(id) + '/config/ss2022', { cache: 'no-store' });
+            if (!res.ok) return;
+            var data = await res.json();
+            if (generation !== qrRequestGeneration || currentQrUserId !== id || !data.link) return;
+            currentSs2022Link = data.link;
+            document.getElementById('qrTabSs2022').hidden = false;
+        } catch (e) { /* other transports remain available if the lookup fails. */ }
+    }
+
     async function loadRealityQr(id, generation) {
         try {
             var res = await fetch('/api/users/' + encodeURIComponent(id) + '/config/reality', { cache: 'no-store' });
@@ -1351,7 +1382,9 @@
         if (!user) return showToast('User not found. Please refresh the panel.', 'error');
         currentQrUserId = id;
         currentRealityLink = '';
+        currentSs2022Link = '';
         document.getElementById('qrTabReality').hidden = true;
+        document.getElementById('qrTabSs2022').hidden = true;
         var generation = ++qrRequestGeneration;
         document.getElementById('qrModalTitle').textContent = 'QR Codes - ' + (user.remark || 'Client');
         setQrTab('xhttp');
@@ -1359,26 +1392,31 @@
         m.style.display = 'flex';
         setTimeout(function() { m.classList.add('show'); }, 10);
         loadRealityQr(id, generation);
+        loadSs2022Qr(id, generation);
     }
 
     function setQrTab(type) {
         if (type === 'reality' && !currentRealityLink) return;
+        if (type === 'ss2022' && !currentSs2022Link) return;
         currentQrType = type;
-        var tabs = { xhttp: 'qrTabXhttp', ws: 'qrTabWs', reality: 'qrTabReality', sub: 'qrTabSub' };
+        var tabs = { xhttp: 'qrTabXhttp', ws: 'qrTabWs', reality: 'qrTabReality', ss2022: 'qrTabSs2022', sub: 'qrTabSub' };
         Object.keys(tabs).forEach(function(t) {
             var el = document.getElementById(tabs[t]);
             if (el) el.classList.toggle('active', t === type);
         });
-        var label = type === 'xhttp' ? 'HTTP' : (type === 'ws' ? 'WebSocket' : (type === 'reality' ? 'Direct' : 'Subscription'));
+        var label = type === 'xhttp' ? 'HTTP' : (type === 'ws' ? 'WebSocket' : (type === 'reality' ? 'Direct' : (type === 'ss2022' ? 'SS2022' : 'Subscription')));
         document.getElementById('qrCopyBtn').textContent = 'Copy ' + label;
         document.getElementById('qrRealityInfo').hidden = type !== 'reality';
+        document.getElementById('qrSs2022Info').hidden = type !== 'ss2022';
         document.getElementById('qrMainImg').src = '/api/users/' + encodeURIComponent(currentQrUserId) + '/qr/' + type + '?ts=' + Date.now();
     }
 
     function closeQrModal() {
         ++qrRequestGeneration;
         currentRealityLink = '';
+        currentSs2022Link = '';
         document.getElementById('qrTabReality').hidden = true;
+        document.getElementById('qrTabSs2022').hidden = true;
         var m = document.getElementById('qrModal');
         m.classList.remove('show');
         setTimeout(function() { m.style.display = 'none'; }, 300);
@@ -1390,6 +1428,7 @@
         if (type === 'xhttp') return copyLink(buildXhttpConfig(user));
         if (type === 'ws') return copyLink(buildWsConfig(user));
         if (type === 'reality' && currentRealityLink) return copyLink(currentRealityLink);
+        if (type === 'ss2022' && currentSs2022Link) return copyLink(currentSs2022Link);
         if (type === 'sub') return copyLink(window.location.protocol + '//' + pageHost + '/sub/' + user.sub_id);
     }
 

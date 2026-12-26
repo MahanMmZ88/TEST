@@ -123,7 +123,7 @@ test('subscription uses a non-aggressive XHTTP HTTP/2 keepalive', async (t) => {
   const response = await request(panel.port, 'GET', '/sub/test-sub?raw=1');
   assert.equal(response.status, 200);
   const links = Buffer.from(response.body.toString(), 'base64').toString().split('\n');
-  assert.equal(links.length, 2);
+  assert.ok(links.length >= 2); // ws + xhttp always; an ss:// SS2022 line may follow
   const ws = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'ws'));
   const xhttp = new URL(links.find((link) => new URL(link).searchParams.get('type') === 'xhttp'));
   assert.equal(ws.searchParams.get('path'), '/ws');

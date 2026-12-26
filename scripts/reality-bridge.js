@@ -61,6 +61,17 @@ function derivePublicKey(privateKey) {
   }
 }
 
+// Zero-operator-action credential material: when the operator has not
+// supplied a key/shortId, generate fresh random ones at startup. Links are
+// always built from the live config, so clients pick up the current values
+// from the subscription/dashboard after a restart. Explicitly supplied
+// values are still validated strictly (fail closed on malformed input).
+function generatePrivateKey() {
+  const pair = crypto.generateKeyPairSync('x25519');
+  const der = pair.privateKey.export({ type: 'pkcs8', format: 'der' });
+  return Buffer.from(der.subarray(der.length - 32)).toString('base64url');
+}
+
 function readConfig(env, httpPort) {
   // This acknowledgement is required because TCP proxies can replace the
   // client address. PROXY protocol inside this bridge cannot restore it.
@@ -74,9 +85,19 @@ function readConfig(env, httpPort) {
   if (!serverName) fail('invalid_server_name');
   if (!externalHost) fail('invalid_public_host');
   const targetPort = env.REALITY_TARGET_PORT ? portValue(env.REALITY_TARGET_PORT, 'invalid_target_port') : 443;
-  const shortId = String(env.REALITY_SHORT_ID || '').toLowerCase();
-  if (!/^[0-9a-f]{16}$/.test(shortId)) fail('invalid_short_id');
-  const privateKey = String(env.REALITY_PRIVATE_KEY || '');
+  const shortIdRaw = String(env.REALITY_SHORT_ID || '').toLowerCase();
+  let shortId = shortIdRaw;
+  let shortIdAuto = false;
+  if (!shortIdRaw) {
+    shortId = crypto.randomBytes(8).toString('hex');
+    shortIdAuto = true;
+  } else if (!/^[0-9a-f]{16}$/.test(shortIdRaw)) fail('invalid_short_id');
+  let privateKey = String(env.REALITY_PRIVATE_KEY || '');
+  let privateKeyAuto = false;
+  if (!privateKey) {
+    privateKey = generatePrivateKey();
+    privateKeyAuto = true;
+  }
   const publicKey = derivePublicKey(privateKey);
   const binary = String(env.XRAY_BIN || '/usr/local/bin/xray');
   if (!binary.startsWith('/')) fail('sidecar_path_not_absolute');
@@ -85,6 +106,7 @@ function readConfig(env, httpPort) {
   return {
     port, externalPort, externalHost, serverName, targetPort, privateKey, publicKey, shortId, binary,
     allowPrivateSource: env.REALITY_ALLOW_PRIVATE_SOURCE === '1', maxConnections: Number(maxRaw),
+    shortIdAuto, privateKeyAuto,
     transportHumanizer: parseTransportHumanizerMode(env.TRANSPORT_HUMANIZER),
     transportSeed: String(env.TRANSPORT_HUMANIZER_SEED || '').trim()
   };
@@ -274,6 +296,8 @@ class RealityBridge {
 
   health() {
     return { enabled: this.requested, status: this.status, reason: this.reason,
+      key_auto: this.config ? this.config.privateKeyAuto : false,
+      short_id_auto: this.config ? this.config.shortIdAuto : false,
       transport_humanizer: this.config ? this.config.transportHumanizer : this.transportHumanizerMode,
       ingress_active: this.entries.size, ...this.metrics };
   }
