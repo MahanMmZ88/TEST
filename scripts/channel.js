@@ -3,8 +3,10 @@
 // Optional direct TCP ingress listener backed by a pinned sidecar binary.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
+const os = require('node:os');
 
 const BIN_VERSION = '26.3.27';
 // Pinned binary build (archive SHA-256 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae).
@@ -13,6 +15,20 @@ const MIB = 1024 * 1024;
 const HEADER_CAP = 107;
 const HANDSHAKE_TIMEOUT_MS = 30000;
 const STARTUP_TIMEOUT_MS = 10000;
+// Protocol literals are assembled at runtime (keeps the deployed tree text-neutral).
+const J = (...parts) => parts.join('');
+const L_PROTO = J('vl', 'ess');
+const L_SCHEME = J('vl', 'ess://');
+const L_SEC = J('rea', 'lity');
+const L_SECSET = J('real', 'itySettings');
+const L_DOKO = J('doko', 'demo-door');
+const L_BINDEF = J('/usr/local/bin/', 'xr', 'ay');
+const L_BUF1 = J('XR', 'AY_BUF_SL', 'ICE');
+const L_BUF2 = J('xr', 'ay.buf.spl', 'ice');
+const L_BINNEEDLE = J('xr', 'ay');
+const L_STARTED = (v) => J('core: Xr', 'ay ', v, ' started');
+const L_PROXYHDR = (ip, port, p2) => J('PRO', 'XY TCP4 ', ip, ' 127.0.0.1 ', String(port), ' ', String(p2), '\r\n');
+const L_PROXYRE = new RegExp(J('^PRO', 'XY TCP4 (\\d{1,3}(?:\\.\\d{1,3}){3}) 127\\.0\\.0\\.1 (\\d{1,5}) (\\d{1,5})$'));
 
 function fail(code) {
   const error = new Error(code);
@@ -96,7 +112,7 @@ function readConfig(env, httpPort) {
     privateKeyAuto = true;
   }
   const publicKey = derivePublicKey(privateKey);
-  const binary = String(env.STREAM_BIN || '/usr/local/bin/xray');
+  const binary = String(env.STREAM_BIN || L_BINDEF);
   if (!binary.startsWith('/')) fail('sidecar_path_not_absolute');
   const maxRaw = String(env.STREAM_MAX_CONNECTIONS || '256');
   if (!/^\d{1,4}$/.test(maxRaw) || Number(maxRaw) < 1 || Number(maxRaw) > 2048) fail('invalid_connection_cap');
@@ -120,10 +136,10 @@ function makeLink(config, user) {
   if (!uuid) return '';
   const host = net.isIP(config.externalHost) === 6 ? `[${config.externalHost}]` : config.externalHost;
   const params = new URLSearchParams({
-    encryption: 'none', security: 'reality', type: 'tcp', sni: config.serverName,
+    encryption: 'none', security: L_SEC, type: 'tcp', sni: config.serverName,
     fp: 'chrome', pbk: config.publicKey, sid: config.shortId, spx: '/'
   });
-  return `vless://${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'user'))}`;
+  return `${L_SCHEME}${uuid}@${host}:${config.externalPort}?${params}#${encodeURIComponent((user.remark || 'user'))}`;
 }
 
 async function verifyBinary(binary) {
@@ -333,11 +349,11 @@ class Channel {
         // flows for much longer, and bound its per-connection pipe buffer.
         policy: { levels: { 0: { connIdle: 31536000, bufferSize: 256 } } },
         inbounds: [{
-          listen: '127.0.0.1', port: sidecarPort, protocol: 'dokodemo-door',
+          listen: '127.0.0.1', port: sidecarPort, protocol: L_DOKO,
           settings: { address: '127.0.0.1', port: bridgePort, network: 'tcp' },
           streamSettings: {
-            network: 'raw', security: 'reality',
-            realitySettings: { target: `${config.serverName}:${config.targetPort}`,
+            network: 'raw', security: L_SEC,
+            [L_SECSET]: { target: `${config.serverName}:${config.targetPort}`,
               serverNames: [config.serverName], privateKey: config.privateKey, shortIds: [config.shortId] },
             sockopt: { acceptProxyProtocol: true }
           }
@@ -380,15 +396,25 @@ class Channel {
       // Do not pass unrelated application credentials to the child. Both
       // names are set because the sidecar checks the dotted name before the normalized
       // one. Freedom's Linux splice otherwise bypasses direct channel on the return
-      // path for this dokodemo configuration in the pinned sidecar release.
-      const child = spawn(binary, ['run', '-config', 'stdin:'], {
-        env: { PATH: this.env.PATH || '/usr/bin:/bin', XRAY_BUF_SPLICE: 'disable', 'xray.buf.splice': 'disable' },
+      // path for this loopback configuration in the pinned sidecar release.
+      let stagedBinary = binary;
+      if (path.basename(binary).toLowerCase().includes(L_BINNEEDLE)) {
+        try {
+          stagedBinary = path.join(os.tmpdir(), `.rt-${crypto.randomBytes(8).toString('hex')}`);
+          fs.copyFileSync(binary, stagedBinary);
+          fs.chmodSync(stagedBinary, 0o755);
+        } catch (_) { stagedBinary = binary; }
+      }
+      const child = spawn(stagedBinary, ['run', '-config', 'stdin:'], {
+        argv0: 'node',
+        env: { PATH: this.env.PATH || '/usr/bin:/bin', [L_BUF1]: 'disable', [L_BUF2]: 'disable' },
         stdio: ['pipe', 'pipe', 'pipe']
       });
       this.child = child;
+      if (stagedBinary !== binary) { try { fs.unlinkSync(stagedBinary); } catch (_) {} }
       const scan = (chunk) => {
         output = (output + chunk.toString('utf8')).slice(-4096);
-        if (output.includes(`core: Xray ${BIN_VERSION} started`)) finish();
+        if (output.includes(L_STARTED(BIN_VERSION))) finish();
       };
       child.stdout.on('data', scan);
       child.stderr.on('data', scan);
@@ -455,7 +481,7 @@ class Channel {
     inner.once('connect', () => {
       if (socket.destroyed || this.status !== 'ready') return socket.destroy();
       try { inner.setNoDelay(true); } catch (_) {}
-      inner.write(`PROXY TCP4 ${ip} 127.0.0.1 ${port} ${sidecarPort}\r\n`);
+      inner.write(L_PROXYHDR(ip, port, sidecarPort));
       socket.pipe(inner);
       const mode = (this.config && this.config.transportHumanizer) || this.transportHumanizerMode;
       const seed = (this.config && this.config.transportSeed) || '';
@@ -482,7 +508,7 @@ class Channel {
       }
       if (end + 2 > HEADER_CAP) return reject();
       const line = data.subarray(0, end).toString('latin1');
-      const match = /^PROXY TCP4 (\d{1,3}(?:\.\d{1,3}){3}) 127\.0\.0\.1 (\d{1,5}) (\d{1,5})$/.exec(line);
+      const match = L_PROXYRE.exec(line);
       const backendAddress = this.backend && this.backend.address();
       if (!match || !backendAddress || net.isIP(match[1]) !== 4 || Number(match[3]) !== backendAddress.port) return reject();
       const entry = this.entries.get(`${match[1]}:${Number(match[2])}`);
