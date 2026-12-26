@@ -1,0 +1,18 @@
+.git
+node_modules
+# Locally decrypted plaintext must never enter the build context.
+# server.js / package.json are produced inside the Docker builder stage
+# from vault/*.enc - see VAULT-README.md.
+server.js
+package.json
+.vault-plain
+.decrypted
+.build-secrets
+*.plain
+.env
+.env.*
+!.env.example
+db.json
+*.log
+release-output
+.release-secrets

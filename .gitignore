@@ -6,3 +6,11 @@ release-output/
 .env
 .env.*
 !.env.example
+# Vault: server.js / package.json live in git ONLY as vault/*.enc.
+# Plaintext restored locally for editing/testing must never be committed.
+server.js
+package.json
+.vault-plain/
+.decrypted/
+.build-secrets/
+*.plain

@@ -1,0 +1,56 @@
+# Verifies that the encrypted vault blobs can be decrypted and built on
+# GitHub Actions - the same first steps as the blitz.cloud Docker build.
+# Key comes from the APP_BUILD_KEY secret when configured (secret-only
+# mode); otherwise the embedded shares are used (obfuscation only).
+# See VAULT-README.md. Manual dispatch or changes to vault/build paths.
+name: vault build check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'vault/**'
+      - 'scripts/vault-crypto.cjs'
+      - 'scripts/vault-embedded-key.cjs'
+      - 'scripts/decrypt-for-build.cjs'
+      - 'scripts/encrypt-sources.js'
+      - 'Dockerfile'
+      - '.github/workflows/vault-build-check.yml'
+      - '.github/workflows/blitz-cloud.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  decrypt-and-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_BUILD_KEY: ${{ secrets.APP_BUILD_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Decrypt vault blobs (build-time only)
+        run: node scripts/decrypt-for-build.cjs --out ./built --secret-file /nonexistent-app-build-key
+      - name: Install decrypted dependencies
+        run: npm ci --prefix built --omit=dev --no-audit --no-fund
+      - name: Assemble runtime tree and boot smoke test
+        run: |
+          set -euo pipefail
+          cp -r public built/public
+          mkdir -p built/scripts
+          cp scripts/memory-guard.js scripts/reality-bridge.js scripts/ensure-deps.js built/scripts/
+          PORT=3100 DB_PATH="$RUNNER_TEMP/db.json" NODE_ENV=production \
+            node built/server.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:3100/api/health > "$RUNNER_TEMP/health.json" 2>/dev/null; then
+              echo "health OK:"; cat "$RUNNER_TEMP/health.json"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "::error::server did not become healthy"; cat "$RUNNER_TEMP/server.log"; exit 1
