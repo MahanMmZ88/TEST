@@ -90,7 +90,7 @@ scripts/vault-embedded-key.cjs  ← اشتراک‌های XOR کلید (حالت
 - **SS2022 روی WebSocket**: کلاینت به مسیر `SS_WS_PATH` ‏(پیش‌فرض `/ssws`) روی همان پورت پنل وصل می‌شود.
 - **SS2022 روی XHTTP**: روی مسیر `SS_XHTTP_PATH` ‏(پیش‌فرض `/xhttp-ss`)، با حالت packet-up (و stream-up هم پشتیبانی می‌شود).
 
-در داشبورد، تب‌های «SS·WS» و «SS·XHTTP» کانفیگ JSON آماده بر اساس هسته Xray می‌سازند (پروتکل `shadowsocks` × ترنسپورت `ws`/`xhttp`) — همان کلید کاربر، همان سهمیه و محدودیت اتصال، همان چرخش سشن سطح ۴. مسیرها را می‌توان با `SS_WS_PATH` / `SS_XHTTP_PATH` عوض کرد و با `SS2022_ENABLED=0` هر دو خاموش می‌شوند. اگر TLS داخلی فعال باشد، کانفیگ به‌صورت خودکار `security: tls` می‌گیرد.
+در داشبورد، تب‌های «SS·WS» و «SS·XHTTP» یک **کانفیگ کامل Xray** (با inboundهای socks/http) آماده می‌کنند که در v2rayNG/v2rayN/Streisand/NekoRay با گزینهٔ Import custom config from clipboard وارد می‌شود؛ تب SS·WS علاوه بر آن دکمهٔ «Copy sing-box» هم دارد (برای Hiddify/NekoBox). همان کلید کاربر، همان سهمیه و محدودیت اتصال، همان چرخش سشن سطح ۴. مسیرها را می‌توان با `SS_WS_PATH` / `SS_XHTTP_PATH` عوض کرد و با `SS2022_ENABLED=0` هر دو خاموش می‌شوند. اگر TLS داخلی فعال باشد، کانفیگ به‌صورت خودکار `security: tls` می‌گیرد.
 
 تست‌ها: `test/ss2022-transports.test.js`.
 

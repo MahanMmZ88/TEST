@@ -391,6 +391,22 @@ test('SS2022 runs over WS and XHTTP on the panel port', { timeout: 60000 }, asyn
   assert.equal(transportsCfg.xhttp.streamSettings.xhttpSettings.mode, 'packet-up');
   assert.equal(transportsCfg.xhttp.settings.servers[0].port, panel.port);
 
+  // Full Xray configs are what v2rayNG-style clients import as custom
+  // configs from the clipboard (a bare outbound fragment is rejected).
+  assert.equal(transportsCfg.wsConfig.outbounds[0].protocol, 'shadowsocks');
+  assert.equal(transportsCfg.wsConfig.outbounds[0].streamSettings.network, 'ws');
+  assert.equal(transportsCfg.wsConfig.outbounds[0].settings.servers[0].port, panel.port);
+  assert.ok(Array.isArray(transportsCfg.wsConfig.inbounds) && transportsCfg.wsConfig.inbounds.length >= 1);
+  assert.equal(transportsCfg.xhttpConfig.outbounds[0].streamSettings.network, 'xhttp');
+  assert.equal(transportsCfg.xhttpConfig.outbounds[0].settings.servers[0].port, panel.port);
+  // sing-box variant (Hiddify / NekoBox) for the WS transport.
+  assert.equal(transportsCfg.wsSingbox.type, 'shadowsocks');
+  assert.equal(transportsCfg.wsSingbox.method, '2022-blake3-aes-256-gcm');
+  assert.equal(transportsCfg.wsSingbox.server_port, panel.port);
+  assert.equal(transportsCfg.wsSingbox.password, transportsCfg.password);
+  assert.equal(transportsCfg.wsSingbox.transport.type, 'ws');
+  assert.equal(transportsCfg.wsSingbox.transport.path, '/ssws');
+
   const keepalive = await apiJson(panel.port, '/api/keepalive', cookie);
   assert.equal(keepalive.ss_over_transports, true);
   assert.equal(keepalive.ss_ws_path, '/ssws');
