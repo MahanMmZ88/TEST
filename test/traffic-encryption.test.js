@@ -544,6 +544,19 @@ test('built-in TLS termination serves HTTPS with HSTS', { timeout: 40000 }, asyn
   assert.match(String(health.headers['strict-transport-security'] || ''), /max-age=31536000/);
   assert.match(String(health.headers['x-content-type-options'] || ''), /nosniff/);
 
+  // Cipher preference must be the mainstream nginx-like order (the test
+  // certificate is RSA, so only the RSA entries can be negotiated).
+  const negotiated = await new Promise((resolve, reject) => {
+    const req = https.get({ host: '127.0.0.1', port: panel.port, path: '/health', rejectUnauthorized: false, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(req.socket.getCipher().name));
+    });
+    req.on('error', reject);
+  });
+  assert.ok(
+    ['ECDHE-RSA-AES128-GCM-SHA256', 'ECDHE-RSA-AES256-GCM-SHA384', 'ECDHE-RSA-CHACHA20-POLY1305'].includes(negotiated),
+    `unexpected negotiated cipher: ${negotiated}`);
+
   const cookie = await login(panel.port, true);
   const keepalive = await apiJson(panel.port, '/api/keepalive', cookie, true);
   assert.equal(keepalive.tls_terminated, true);
