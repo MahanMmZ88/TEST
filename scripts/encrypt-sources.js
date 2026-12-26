@@ -92,7 +92,7 @@ function buildStubPackage(realPkg) {
       dev: 'node server.js',
       build: `${auto} && node scripts/ensure-deps.js && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js`,
       check: `${auto} && node --check server.js && node --check scripts/memory-guard.js && node --check scripts/channel.js && node --check scripts/build-protected-release.js && node --check scripts/release-bootstrap.cjs && node --check scripts/core.cjs && node --check scripts/prepare.cjs && node --check scripts/build-check.cjs`,
-      test: `${auto} && node --test test/*.test.js`,
+      test: `${auto} && node scripts/run-tests.cjs`,
       'package:protected': `${auto} && node scripts/build-protected-release.js`,
       'verify': 'node scripts/prepare.cjs --verify',
       'unpack': 'node scripts/prepare.cjs --materialize --out .vault-plain',
