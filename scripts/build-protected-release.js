@@ -17,6 +17,9 @@ const INPUT_FILES = [
   'server.js',
   'scripts/memory-guard.js',
   'scripts/channel.js',
+  'scripts/core.cjs',
+  'scripts/key-data.cjs',
+  'store/scripts/channel.js.enc',
   'public/login.html',
   'public/dashboard.html'
 ];

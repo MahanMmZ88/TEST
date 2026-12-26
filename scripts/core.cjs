@@ -22,7 +22,8 @@ const FILES = [
   { id: 1, name: 'server.js' },
   { id: 2, name: 'package.json' },
   { id: 3, name: 'public/login.html' },
-  { id: 4, name: 'public/dashboard.html' }
+  { id: 4, name: 'public/dashboard.html' },
+  { id: 5, name: 'scripts/channel.js' }
 ];
 
 // --- HKDF-SHA256 (RFC 5869), implemented directly to avoid version quirks ---

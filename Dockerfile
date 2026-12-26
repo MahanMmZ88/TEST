@@ -2,11 +2,11 @@
 # CapRover and any other Docker-based host with ZERO operator action.
 #
 # server.js / package.json at the repo root are auto-bootstrapping stubs:
-# `node server.js` decrypts vault/*.enc (AES-256-GCM) in memory and runs
+# `node server.js` decrypts store/*.enc (AES-256-GCM) in memory and runs
 # the real application; npm lifecycle hooks (preinstall/postinstall in the
 # stub package.json) verify the vault during `npm ci` below. No secrets,
 # no BuildKit secret mounts, no manual steps - the embedded key candidate
-# is tried automatically (see VAULT-README.md for the honest threat model
+# is tried automatically (see the ops doc for the honest threat model
 # and the optional APP_BUILD_KEY env override).
 #
 # The image contains the encrypted blobs + bootstrap stubs, never the
