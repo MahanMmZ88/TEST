@@ -88,7 +88,7 @@ async function launch(dbPath, tempDir, releaseDir = output) {
     cwd: releaseDir,
     env: { ...process.env, RELEASE_PACKAGE_KEY: key, PORT: String(port), DB_PATH: dbPath,
       TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, NODE_OPTIONS: '', STREAM_ENABLED: '0',
-      MEMORY_GUARD: '0', KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0' },
+      MEMORY_GUARD: '0', KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0', DECOY_ENABLED: '0' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let logs = '';

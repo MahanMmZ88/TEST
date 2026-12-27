@@ -82,7 +82,7 @@ async function boot(cwd, envExtra) {
     env: cleanEnv({
       PORT: String(port), DB_PATH: path.join(temp, `db-${port}.json`),
       NODE_ENV: 'production', STREAM_ENABLED: '0', MEMORY_GUARD: '0',
-      KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0', ...envExtra
+      KEEPALIVE_ENABLED: '0', PUBLIC_HEALTH_MINIMAL: '0', DECOY_ENABLED: '0', ...envExtra
     }),
     stdio: ['ignore', 'pipe', 'pipe']
   });

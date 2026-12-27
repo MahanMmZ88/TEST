@@ -75,7 +75,7 @@ async function launchPanel(t, overrides = {}) {
   ], {
     cwd: ROOT,
     env: {
-      ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0',
+      ...process.env, PORT: String(port), DB_PATH: dbPath, NODE_OPTIONS: '', MEMORY_GUARD: '0', DECOY_ENABLED: '0',
       STREAM_ENABLED: '0', KEEPALIVE_ENABLED: '0', LOG_SENSITIVE_DETAILS: '0',
       PUBLIC_HEALTH_MINIMAL: '', WS_CLOSE_REASON_DETAIL: '', UPLINK_CORS: '', NODE_ENV: '',
       ...overrides
